@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "148281090713",
+    "project_id": "sipijar-94453",
+    "storage_bucket": "sipijar-94453.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:148281090713:android:fe56681a2ed5ba99f80e08",
+        "android_client_info": {
+          "package_name": "com.example.sipijar"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAw190kJVGNaSNK-mTUFUFLtKfditSzqQA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
