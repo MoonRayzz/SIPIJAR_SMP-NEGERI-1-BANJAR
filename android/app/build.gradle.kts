@@ -1,12 +1,11 @@
 // File: android/app/build.gradle.kts
-// VERSI 2.1 (PERBAIKAN IMPORT .KTS)
-// 1. (V2.0) Mengganti sintaks Groovy ke Kotlin.
-// 2. (V2.1) Menambahkan `import java.util.Properties` di baris paling atas
-//    untuk memperbaiki error "Unresolved reference: util".
-// 3. (V2.1) Mengubah `java.util.Properties()` menjadi `Properties()`
-//    karena class-nya sudah diimpor.
+// VERSI 2.2 (PERBAIKAN PATH 'key.properties')
+// 1. (V2.1) Menambahkan import java.util.Properties.
+// 2. (V2.2) Memperbaiki path ke 'key.properties'.
+//    Mengganti `rootProject.file("android/key.properties")` (yang salah)
+//    menjadi `rootProject.file("key.properties")` (yang benar).
 
-import java.util.Properties // <-- 1. TAMBAHKAN IMPORT INI
+import java.util.Properties // Import ini sudah benar
 
 plugins {
     id("com.android.application")
@@ -18,9 +17,10 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// --- BLOK 1: MEMBACA 'key.properties' DALAM SINTAKS KOTLIN ---
-val keystorePropertiesFile = rootProject.file("android/key.properties")
-val keystoreProperties = Properties() // <-- 2. UBAH BARIS INI
+// --- BLOK 1: PERBAIKAN DI SINI ---
+// Path yang benar adalah 'key.properties' (relatif dari rootProject 'android/')
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.reader(Charsets.UTF_8).use { reader ->
         keystoreProperties.load(reader)
@@ -33,10 +33,12 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
-    // --- BLOK 2: 'signingConfigs' DALAM SINTAKS KOTLIN ---
     signingConfigs {
-        create("release") { // Menggunakan create("release")
+        create("release") { 
             if (keystoreProperties.getProperty("storeFile") != null) {
+                // Path 'upload-keystore.jks' (dari key.properties)
+                // sekarang akan dicari relatif dari 'android/app/'
+                // yaitu: 'android/app/upload-keystore.jks', yang mana sudah BENAR.
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
@@ -44,7 +46,6 @@ android {
             }
         }
     }
-    // --- AKHIR BLOK 2 ---
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -56,10 +57,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.sipijar"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -67,15 +65,9 @@ android {
     }
 
     buildTypes {
-        // --- BLOK 3: 'buildTypes' DALAM SINTAKS KOTLIN ---
-        getByName("release") { // Menggunakan getByName("release")
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            
-            // Mengganti 'debug' dengan 'release'
+        getByName("release") { 
             signingConfig = signingConfigs.getByName("release") 
         }
-        // --- AKHIR BLOK 3 ---
     }
 }
 
@@ -83,7 +75,6 @@ flutter {
     source = "../.."
 }
 
-// Tambahkan ini di bagian paling bawah jika belum ada
 dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
 }
