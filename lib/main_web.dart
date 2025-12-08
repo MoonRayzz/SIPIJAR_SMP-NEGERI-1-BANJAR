@@ -26,7 +26,6 @@ class MyAppWeb extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: colorPrimary),
         useMaterial3: true,
       ),
-      // Halaman utama untuk web adalah WebDashboardPage
       home: const WebDashboardPage(),
     );
   }

@@ -1,10 +1,10 @@
 // File: lib/frontend/web/web_dashboard_page.dart
-// VERSI 2.1 (PERBAIKAN ALIGNMENT PDF)
-// 1. (V2.0) Implementasi TabBar untuk "Rekapitulasi" dan "Analisis".
-// 2. (V2.1) Memperbaiki masalah alignment gambar di PDF.
-// 3. (V2.1) Menambahkan `alignment: pw.Alignment.center`
-//    LANGSUNG ke widget `pw.Image` di dalam `_generatePdf`
-//    untuk memastikan gambar rata tengah di dalam selnya.
+// VERSI 3.2 (UNIVERSAL SEARCH)
+// 1. Menghapus Dropdown Filter (Siswa/Kelas).
+// 2. Mengubah logika `_fetchReports` untuk melakukan pencarian GANDA
+//    (Universal Search) ke field 'studentName' DAN 'className' sekaligus.
+// 3. Menggabungkan hasil pencarian dan menghapus duplikat.
+// 4. Tetap mempertahankan fitur Grouping, Expandable, dan PDF.
 
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -15,7 +15,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:sipijar/frontend/app_colors.dart';
-import 'web_analysis_page.dart'; // Import halaman Analisis
+import 'web_analysis_page.dart';
 
 class WebDashboardPage extends StatefulWidget {
   const WebDashboardPage({super.key});
@@ -27,9 +27,15 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     with SingleTickerProviderStateMixin {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
-  List<DocumentSnapshot> _reports = [];
+  // Data mentah dari Firestore (Semua laporan yang sesuai filter)
+  List<DocumentSnapshot> _rawReports = [];
+  
+  // Data yang sudah dikelompokkan per siswa
+  // Map<NamaSiswa, List<Laporan>>
+  Map<String, List<DocumentSnapshot>> _groupedReports = {};
+  
   bool _isLoading = true;
-  String _filterType = 'Semua';
+  // String _filterType = 'Semua'; // <-- DIHAPUS (Tidak perlu lagi)
   final TextEditingController _filterController = TextEditingController();
 
   pw.Font? _pdfFont;
@@ -44,8 +50,7 @@ class _WebDashboardPageState extends State<WebDashboardPage>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-
-    _fetchReports();
+    _fetchReports(); // Load awal
     _loadPdfFonts();
     _fetchAllStudentsAndClassesForDropdown();
   }
@@ -58,8 +63,7 @@ class _WebDashboardPageState extends State<WebDashboardPage>
   }
 
   Future<void> _fetchAllStudentsAndClassesForDropdown() async {
-    final reportSnapshot =
-        await _firestore.collection('violation_reports').get();
+    final reportSnapshot = await _firestore.collection('violation_reports').get();
     if (reportSnapshot.docs.isNotEmpty) {
       final studentNames = reportSnapshot.docs
           .map((doc) => doc['studentName'] as String)
@@ -85,78 +89,123 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     _pdfBoldFont = await PdfGoogleFonts.nunitoBold();
   }
 
+  // --- PERBAIKAN LOGIKA SEARCH UNIVERSAL (Pencarian Ganda) ---
   Future<void> _fetchReports() async {
     setState(() => _isLoading = true);
     try {
-      Query query = _firestore.collection('violation_reports');
       final filterText = _filterController.text.trim();
+      List<DocumentSnapshot> searchResults = [];
 
-      if (filterText.isNotEmpty && _filterType != 'Semua') {
-        String fieldToSearch = '';
-        if (_filterType == 'Siswa') {
-          fieldToSearch = 'studentName';
-        } else if (_filterType == 'Kelas') {
-          fieldToSearch = 'className';
+      if (filterText.isNotEmpty) {
+        // --- LOGIKA PENCARIAN BARU (UNIVERSAL) ---
+        // Kita akan mencari di DUA tempat sekaligus: Nama Siswa DAN Kelas
+        
+        String searchLower = filterText.toLowerCase();
+
+        // 1. Query untuk Nama Siswa (Case Insensitive)
+        final studentQuery = _firestore.collection('violation_reports')
+            .where('studentName_lowercase', isGreaterThanOrEqualTo: searchLower)
+            .where('studentName_lowercase', isLessThan: '$searchLower\uf8ff');
+
+        // 2. Query untuk Nama Kelas (Case Sensitive/Exact match biasanya untuk kelas)
+        // Kita gunakan filterText asli untuk kelas (misal "VII A")
+        final classQuery = _firestore.collection('violation_reports')
+            .where('className', isGreaterThanOrEqualTo: filterText)
+            .where('className', isLessThan: '$filterText\uf8ff');
+
+        // Jalankan kedua query secara paralel agar cepat
+        final results = await Future.wait([
+          studentQuery.get(),
+          classQuery.get(),
+        ]);
+
+        // Gabungkan hasil dari kedua query
+        final studentDocs = results[0].docs;
+        final classDocs = results[1].docs;
+
+        // Gunakan Set untuk menghapus duplikat (jika ada dokumen yang sama terpanggil)
+        // Menggunakan ID dokumen sebagai kunci unik
+        Map<String, DocumentSnapshot> uniqueDocs = {};
+        
+        for (var doc in studentDocs) {
+          uniqueDocs[doc.id] = doc;
+        }
+        for (var doc in classDocs) {
+          uniqueDocs[doc.id] = doc;
         }
 
-        query = query
-            .where(fieldToSearch, isGreaterThanOrEqualTo: filterText)
-            .where(fieldToSearch, isLessThan: '$filterText\uf8ff')
-            .orderBy(fieldToSearch)
-            .orderBy('violationDate', descending: true);
+        searchResults = uniqueDocs.values.toList();
+
+        // Sortir manual hasil gabungan berdasarkan tanggal (terbaru diatas)
+        // karena hasil merge dari 2 query tidak terurut otomatis
+        searchResults.sort((a, b) {
+          Timestamp t1 = a['violationDate'] as Timestamp;
+          Timestamp t2 = b['violationDate'] as Timestamp;
+          return t2.compareTo(t1); // Descending
+        });
+
       } else {
-        query = query.orderBy('violationDate', descending: true);
+        // --- JIKA KOSONG, AMBIL SEMUA ---
+        final snapshot = await _firestore.collection('violation_reports')
+            .orderBy('violationDate', descending: true)
+            .get();
+        searchResults = snapshot.docs;
+      }
+      
+      // --- PROSES GROUPING ---
+      // Reset Map sebelum mengisi ulang
+      Map<String, List<DocumentSnapshot>> grouped = {};
+      
+      for (var doc in searchResults) {
+        final data = doc.data() as Map<String, dynamic>;
+        final name = data['studentName'] ?? 'Tanpa Nama';
+        
+        if (!grouped.containsKey(name)) {
+          grouped[name] = [];
+        }
+        grouped[name]!.add(doc);
       }
 
-      final snapshot = await query.get();
       if (mounted) {
         setState(() {
-          _reports = snapshot.docs;
+          _rawReports = searchResults;
+          _groupedReports = grouped;
+          _isLoading = false;
         });
       }
     } catch (e) {
       print("Error fetching reports: $e");
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   void _resetFilter() {
     _filterController.clear();
-    setState(() => _filterType = 'Semua');
+    // Tidak perlu reset _filterType karena sudah dihapus
     _fetchReports();
   }
 
-  // --- FUNGSI DENGAN PERBAIKAN ALIGNMENT PDF ---
+  // --- PDF GENERATOR (Tidak Berubah) ---
   Future<void> _generatePdf(
       {required List<DocumentSnapshot> dataToPrint,
       required String reportTitle}) async {
     final pdf = pw.Document();
     final logoImage = pw.MemoryImage(
-        (await rootBundle.load('assets/images/LOGO.png'))
-            .buffer
-            .asUint8List());
+        (await rootBundle.load('assets/images/LOGO.png')).buffer.asUint8List());
 
     pw.Widget _buildHeaderCell(String text) {
       return pw.Padding(
         padding: const pw.EdgeInsets.all(5),
         child: pw.Text(text,
-            style: pw.TextStyle(
-                font: _pdfBoldFont,
-                fontWeight: pw.FontWeight.bold,
-                fontSize: 10),
+            style: pw.TextStyle(font: _pdfBoldFont, fontWeight: pw.FontWeight.bold, fontSize: 10),
             textAlign: pw.TextAlign.center),
       );
     }
 
-    pw.Widget _buildCell(String text,
-        {pw.TextAlign align = pw.TextAlign.left}) {
+    pw.Widget _buildCell(String text, {pw.TextAlign align = pw.TextAlign.left}) {
       return pw.Padding(
         padding: const pw.EdgeInsets.all(4),
-        child: pw.Text(text,
-            style: pw.TextStyle(font: _pdfFont, fontSize: 9), textAlign: align),
+        child: pw.Text(text, style: pw.TextStyle(font: _pdfFont, fontSize: 9), textAlign: align),
       );
     }
 
@@ -164,18 +213,14 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     List<List<DocumentSnapshot>> chunkedReports = [];
     for (var i = 0; i < dataToPrint.length; i += rowsPerPage) {
       chunkedReports.add(dataToPrint.sublist(
-          i,
-          i + rowsPerPage > dataToPrint.length
-              ? dataToPrint.length
-              : i + rowsPerPage));
+          i, i + rowsPerPage > dataToPrint.length ? dataToPrint.length : i + rowsPerPage));
     }
 
     for (var chunk in chunkedReports) {
       pdf.addPage(
         pw.MultiPage(
           pageFormat: PdfPageFormat.legal.landscape,
-          header: (context) =>
-              _buildPdfHeader(logoImage, _pdfBoldFont!, reportTitle),
+          header: (context) => _buildPdfHeader(logoImage, _pdfBoldFont!, reportTitle),
           build: (context) => [
             pw.Table(
               border: pw.TableBorder.all(),
@@ -199,44 +244,31 @@ class _WebDashboardPageState extends State<WebDashboardPage>
                 ...chunk.map((doc) {
                   final data = doc.data() as Map<String, dynamic>;
                   final date = (data['violationDate'] as Timestamp).toDate();
-                  final formattedDate =
-                      DateFormat('dd-MM-yy HH:mm').format(date);
+                  final formattedDate = DateFormat('dd-MM-yy HH:mm').format(date);
                   final photoBase64 = data['photoBase64'] as String?;
+                  
                   pw.Widget imageWidget;
-                  try {
-                    if (photoBase64 != null && photoBase64.isNotEmpty) {
-                      // --- PERBAIKAN DI SINI (V2.1) ---
-                      imageWidget = pw.Image(
-                          pw.MemoryImage(base64Decode(photoBase64)),
-                          fit: pw.BoxFit.contain,
-                          alignment: pw.Alignment.center, // <-- FIX BARU
-                      );
-                      // --- AKHIR PERBAIKAN ---
-                    } else {
-                      imageWidget = pw.Center(
-                          child:
-                              pw.Text('N/A', style: pw.TextStyle(font: _pdfFont)));
-                    }
-                  } catch (e) {
-                    imageWidget = pw.Center(
-                        child: pw.Text('Error',
-                            style: pw.TextStyle(font: _pdfFont)));
+                  if (photoBase64 != null && photoBase64.isNotEmpty) {
+                    imageWidget = pw.Image(
+                        pw.MemoryImage(base64Decode(photoBase64)),
+                        fit: pw.BoxFit.contain,
+                        alignment: pw.Alignment.center);
+                  } else {
+                    imageWidget = pw.Center(child: pw.Text('N/A', style: pw.TextStyle(font: _pdfFont)));
                   }
+
                   return pw.TableRow(
                       verticalAlignment: pw.TableCellVerticalAlignment.middle,
                       children: [
                         _buildCell(formattedDate, align: pw.TextAlign.center),
                         _buildCell(data['studentName'] ?? ''),
-                        _buildCell(data['className'] ?? '',
-                            align: pw.TextAlign.center),
+                        _buildCell(data['className'] ?? '', align: pw.TextAlign.center),
                         _buildCell(data['violationDescription'] ?? ''),
-                        _buildCell(data['violationPoints']?.toString() ?? '0',
-                            align: pw.TextAlign.center),
+                        _buildCell(data['violationPoints']?.toString() ?? '0', align: pw.TextAlign.center),
                         _buildCell(data['reportingTeacherName'] ?? ''),
                         pw.Container(
-                          height: 50,
-                          padding: const pw.EdgeInsets.all(2),
-                          alignment: pw.Alignment.center, // Fix lama (tidak masalah)
+                          height: 50, padding: const pw.EdgeInsets.all(2),
+                          alignment: pw.Alignment.center,
                           child: imageWidget,
                         ),
                       ]);
@@ -247,11 +279,8 @@ class _WebDashboardPageState extends State<WebDashboardPage>
         ),
       );
     }
-    await Printing.layoutPdf(
-        onLayout: (PdfPageFormat format) async => pdf.save());
+    await Printing.layoutPdf(onLayout: (PdfPageFormat format) async => pdf.save());
   }
-  // --- AKHIR FUNGSI YANG DIPERBAIKI ---
-
 
   pw.Widget _buildPdfHeader(pw.MemoryImage logo, pw.Font font, String title) {
     return pw.Container(
@@ -260,26 +289,20 @@ class _WebDashboardPageState extends State<WebDashboardPage>
         children: [
           pw.Image(logo, width: 50, height: 50),
           pw.SizedBox(width: 10),
-          pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Text('Rekapitulasi Data Pelanggaran SIPIJAR',
-                    style: pw.TextStyle(
-                        font: font,
-                        fontSize: 18,
-                        fontWeight: pw.FontWeight.bold)),
-                pw.Text(title, style: pw.TextStyle(font: font, fontSize: 14)),
-              ])
+          pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+            pw.Text('Rekapitulasi Data Pelanggaran SIPIJAR',
+                style: pw.TextStyle(font: font, fontSize: 18, fontWeight: pw.FontWeight.bold)),
+            pw.Text(title, style: pw.TextStyle(font: font, fontSize: 14)),
+          ])
         ],
       ),
     );
   }
 
+  // --- DOWNLOAD DIALOG (Tidak Berubah) ---
   void _showPrintOptionsDialog() {
-    String? selectedStudent =
-        _allStudentNames.isNotEmpty ? _allStudentNames.first : null;
-    String? selectedClass =
-        _allClassNames.isNotEmpty ? _allClassNames.first : null;
+    String? selectedStudent = _allStudentNames.isNotEmpty ? _allStudentNames.first : null;
+    String? selectedClass = _allClassNames.isNotEmpty ? _allClassNames.first : null;
 
     showDialog(
       context: context,
@@ -297,69 +320,58 @@ class _WebDashboardPageState extends State<WebDashboardPage>
                       onPressed: () {
                         Navigator.of(context).pop();
                         _generatePdf(
-                            dataToPrint: _reports,
-                            reportTitle:
-                                'Laporan Sesuai Filter: ${_filterController.text}');
+                            dataToPrint: _rawReports, 
+                            reportTitle: 'Laporan Sesuai Filter: ${_filterController.text}');
                       },
                     ),
                     const Divider(height: 30),
+                    
                     const Text('Cetak Laporan Lengkap per Siswa:'),
                     DropdownButton<String>(
                       value: selectedStudent,
                       isExpanded: true,
-                      items: _allStudentNames
-                          .map((name) =>
-                              DropdownMenuItem(value: name, child: Text(name)))
-                          .toList(),
+                      items: _allStudentNames.map((name) => DropdownMenuItem(value: name, child: Text(name))).toList(),
                       onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedStudent = val);
-                        }
+                        if (val != null) setDialogState(() => selectedStudent = val);
                       },
                     ),
                     ElevatedButton(
                       onPressed: () async {
                         if (selectedStudent != null) {
                           Navigator.of(context).pop();
-                          var snapshot = await _firestore
-                              .collection('violation_reports')
+                          var snapshot = await _firestore.collection('violation_reports')
                               .where('studentName', isEqualTo: selectedStudent)
+                              .orderBy('violationDate', descending: true)
                               .get();
                           _generatePdf(
                               dataToPrint: snapshot.docs,
-                              reportTitle:
-                                  'Laporan Lengkap Siswa: $selectedStudent');
+                              reportTitle: 'Laporan Lengkap Siswa: $selectedStudent');
                         }
                       },
                       child: const Text('Cetak Laporan Siswa Ini'),
                     ),
                     const Divider(height: 30),
+
                     const Text('Cetak Laporan Lengkap per Kelas:'),
                     DropdownButton<String>(
                       value: selectedClass,
                       isExpanded: true,
-                      items: _allClassNames
-                          .map((name) =>
-                              DropdownMenuItem(value: name, child: Text(name)))
-                          .toList(),
+                      items: _allClassNames.map((name) => DropdownMenuItem(value: name, child: Text(name))).toList(),
                       onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedClass = val);
-                        }
+                        if (val != null) setDialogState(() => selectedClass = val);
                       },
                     ),
                     ElevatedButton(
                       onPressed: () async {
                         if (selectedClass != null) {
                           Navigator.of(context).pop();
-                          var snapshot = await _firestore
-                              .collection('violation_reports')
+                          var snapshot = await _firestore.collection('violation_reports')
                               .where('className', isEqualTo: selectedClass)
+                              .orderBy('violationDate', descending: true)
                               .get();
                           _generatePdf(
                               dataToPrint: snapshot.docs,
-                              reportTitle:
-                                  'Laporan Lengkap Kelas: $selectedClass');
+                              reportTitle: 'Laporan Lengkap Kelas: $selectedClass');
                         }
                       },
                       child: const Text('Cetak Laporan Kelas Ini'),
@@ -368,9 +380,7 @@ class _WebDashboardPageState extends State<WebDashboardPage>
                 ),
               ),
               actions: [
-                TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Batal'))
+                TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Batal'))
               ],
             );
           },
@@ -379,6 +389,80 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     );
   }
 
+  // --- GROUPED LAYOUT (Tidak Berubah) ---
+  Widget _buildGroupedLayout() {
+    if (_groupedReports.isEmpty) {
+      return const Center(child: Text('Tidak ada data yang ditemukan.'));
+    }
+
+    return ListView.builder(
+      itemCount: _groupedReports.keys.length,
+      itemBuilder: (context, index) {
+        String studentName = _groupedReports.keys.elementAt(index);
+        List<DocumentSnapshot> studentReports = _groupedReports[studentName]!;
+        
+        int totalPoints = 0;
+        String className = '';
+        for (var doc in studentReports) {
+          final data = doc.data() as Map<String, dynamic>;
+          totalPoints += (data['violationPoints'] as num?)?.toInt() ?? 0;
+          if (className.isEmpty) className = data['className'] ?? '';
+        }
+
+        return Card(
+          margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          elevation: 2,
+          child: ExpansionTile(
+            title: Text(studentName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            subtitle: Text('Kelas: $className'),
+            trailing: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: totalPoints >= 20 ? colorError : colorPrimary,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                '$totalPoints',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+            ),
+            children: [
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowColor: MaterialStateColor.resolveWith((states) => Colors.grey.shade100),
+                  columns: const [
+                    DataColumn(label: Text('Tanggal', style: TextStyle(fontWeight: FontWeight.bold))),
+                    DataColumn(label: Text('Pelanggaran', style: TextStyle(fontWeight: FontWeight.bold))),
+                    DataColumn(label: Text('Poin', style: TextStyle(fontWeight: FontWeight.bold))),
+                    DataColumn(label: Text('Pelapor', style: TextStyle(fontWeight: FontWeight.bold))),
+                  ],
+                  rows: studentReports.map((doc) {
+                    final data = doc.data() as Map<String, dynamic>;
+                    final date = (data['violationDate'] as Timestamp).toDate();
+                    final formattedDate = DateFormat('dd MMM yyyy', 'id_ID').format(date);
+                    
+                    return DataRow(cells: [
+                      DataCell(Text(formattedDate)),
+                      DataCell(Container(
+                        width: 300, 
+                        child: Text(data['violationDescription'] ?? '', overflow: TextOverflow.visible),
+                      )),
+                      DataCell(Text(data['violationPoints']?.toString() ?? '0')),
+                      DataCell(Text(data['reportingTeacherName'] ?? '')),
+                    ]);
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // --- REKAPITULASI VIEW (UI Diupdate: Dropdown dihapus) ---
   Widget _buildRekapitulasiView() {
     return Padding(
       padding: const EdgeInsets.all(24.0),
@@ -390,159 +474,64 @@ class _WebDashboardPageState extends State<WebDashboardPage>
               padding: const EdgeInsets.all(16.0),
               child: Row(
                 children: [
-                  DropdownButton<String>(
-                    value: _filterType,
-                    items: ['Semua', 'Siswa', 'Kelas']
-                        .map((String value) => DropdownMenuItem<String>(
-                            value: value, child: Text(value)))
-                        .toList(),
-                    onChanged: (newValue) {
-                      if (newValue != null) {
-                        setState(() => _filterType = newValue);
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 16),
+                  // --- DROPDOWN KATEGORI DIHAPUS DARI SINI ---
+                  
+                  // Text Field Search
                   Expanded(
                     child: TextField(
                         controller: _filterController,
                         decoration: const InputDecoration(
-                            labelText: 'Masukkan Nama Siswa atau Kelas',
-                            border: OutlineInputBorder())),
+                            // Label diperbarui agar jelas
+                            labelText: 'Cari Nama Siswa atau Kelas...',
+                            border: OutlineInputBorder(),
+                            prefixIcon: Icon(Icons.search), // Ikon dipindah ke dalam
+                        ),
+                        // Agar bisa search saat tekan Enter
+                        onSubmitted: (value) => _fetchReports(),
+                    ),
                   ),
                   const SizedBox(width: 16),
-                  ElevatedButton.icon(
-                      icon: const Icon(Icons.search),
-                      label: const Text('Cari'),
+                  
+                  // Tombol Cari
+                  ElevatedButton(
                       onPressed: _fetchReports,
                       style: ElevatedButton.styleFrom(
-                          backgroundColor: colorPrimary,
-                          foregroundColor: Colors.white)),
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                          backgroundColor: colorPrimary, 
+                          foregroundColor: Colors.white),
+                      child: const Text('Cari'),    
+                  ),
+                  
                   const SizedBox(width: 8),
                   OutlinedButton(
-                      onPressed: _resetFilter, child: const Text('Reset')),
+                      style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                      ),
+                      onPressed: _resetFilter, 
+                      child: const Text('Reset')
+                  ),
+                  
                   const SizedBox(width: 16),
                   ElevatedButton.icon(
                     icon: const Icon(Icons.print),
                     label: const Text('Cetak/Unduh'),
-                    onPressed: _reports.isEmpty ? null : _showPrintOptionsDialog,
+                    onPressed: _rawReports.isEmpty ? null : _showPrintOptionsDialog,
                     style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green,
-                        foregroundColor: Colors.white),
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                        backgroundColor: Colors.green, foregroundColor: Colors.white),
                   ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 24),
+          
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _reports.isEmpty
-                    ? const Center(
-                        child: Text('Tidak ada data yang ditemukan.'))
-                    : LayoutBuilder(
-                        builder: (context, constraints) {
-                          if (constraints.maxWidth > 600) {
-                            return _buildDesktopLayout(_reports);
-                          } else {
-                            return _buildMobileLayout(_reports);
-                          }
-                        },
-                      ),
+                : _buildGroupedLayout(), 
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildMobileLayout(List<DocumentSnapshot> reports) {
-    return ListView.builder(
-      itemCount: reports.length,
-      itemBuilder: (context, index) {
-        final doc = reports[index];
-        final data = doc.data() as Map<String, dynamic>;
-        final date = (data['violationDate'] as Timestamp).toDate();
-        final formattedDate = DateFormat('dd MMM yyyy', 'id_ID').format(date);
-
-        return Card(
-          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(12),
-            title: Text(data['studentName'] ?? 'Nama Siswa Tidak Ada',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 4),
-                Text('Kelas: ${data['className'] ?? ''}'),
-                Text('Pelanggaran: ${data['violationDescription'] ?? ''}'),
-                Text('Tanggal: $formattedDate'),
-              ],
-            ),
-            trailing: CircleAvatar(
-              backgroundColor: colorPrimary,
-              child: Text(
-                data['violationPoints']?.toString() ?? '0',
-                style: const TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildDesktopLayout(List<DocumentSnapshot> reports) {
-    return SingleChildScrollView(
-      child: DataTable(
-        headingRowColor: MaterialStateColor.resolveWith(
-            (states) => colorAccent.withOpacity(0.2)),
-        border: TableBorder.all(
-            color: Colors.grey.shade300,
-            borderRadius: BorderRadius.circular(8)),
-        columns: const [
-          DataColumn(
-              label:
-                  Text('Tanggal', style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label: Text('Nama Siswa',
-                  style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label:
-                  Text('Kelas', style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label: Text('Pelanggaran',
-                  style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label:
-                  Text('Poin', style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label:
-                  Text('Pelapor', style: TextStyle(fontWeight: FontWeight.bold))),
-          DataColumn(
-              label:
-                  Text('Gambar', style: TextStyle(fontWeight: FontWeight.bold))),
-        ],
-        rows: reports.map((doc) {
-          final data = doc.data() as Map<String, dynamic>;
-          final date = (data['violationDate'] as Timestamp).toDate();
-          final formattedDate = DateFormat('dd MMM yyyy', 'id_ID').format(date);
-          final photoBase64 = data['photoBase64'] as String?;
-          return DataRow(cells: [
-            DataCell(Text(formattedDate)),
-            DataCell(Text(data['studentName'] ?? '')),
-            DataCell(Text(data['className'] ?? '')),
-            DataCell(Text(data['violationDescription'] ?? '')),
-            DataCell(Text(data['violationPoints']?.toString() ?? '0')),
-            DataCell(Text(data['reportingTeacherName'] ?? '')),
-            DataCell((photoBase64 != null && photoBase64.isNotEmpty)
-                ? Image.memory(base64Decode(photoBase64),
-                    width: 50, height: 50, fit: BoxFit.cover)
-                : const Text('N/A', style: TextStyle(color: Colors.grey))),
-          ]);
-        }).toList(),
       ),
     );
   }
@@ -552,8 +541,7 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     return Scaffold(
       backgroundColor: colorBackground,
       appBar: AppBar(
-        title: const Text('SIPIJAR - Dashboard Web',
-            style: TextStyle(color: Colors.white)),
+        title: const Text('SIPIJAR - Dashboard Web', style: TextStyle(color: Colors.white)),
         backgroundColor: colorPrimary,
         bottom: TabBar(
           controller: _tabController,
@@ -569,8 +557,8 @@ class _WebDashboardPageState extends State<WebDashboardPage>
       body: TabBarView(
         controller: _tabController,
         children: [
-          _buildRekapitulasiView(), // Halaman 1 (Yang lama)
-          const WebAnalysisPage(), // Halaman 2 (Yang baru)
+          _buildRekapitulasiView(),
+          const WebAnalysisPage(),
         ],
       ),
     );

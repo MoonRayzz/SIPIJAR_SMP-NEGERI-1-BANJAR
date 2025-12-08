@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:sipijar/frontend/app_colors.dart';
 import 'package:sipijar/frontend/crud/manajemen_data_pelanggaran/management_pelanggaran.dart';
 import 'crud/teacher_management_page.dart';
-import 'crud/image_management_page.dart';
+// import 'crud/image_management_page.dart';
 import 'crud/regulation_management_page.dart';
 import 'crud/master_data/class_master_page.dart';
 import 'crud/master_data/student_master_page.dart';
@@ -70,13 +70,13 @@ class ManagementPage extends StatelessWidget {
             subtitle: 'Kelola semua peraturan sekolah yang berlaku.',
             page: const RegulationManagementPage(),
           ),
-          _buildManagementTile(
-            context: context,
-            icon: Icons.image_search_rounded,
-            title: 'Manajemen Data Gambar',
-            subtitle: 'Lihat atau hapus gambar bukti yang diunggah.',
-            page: const ImageManagementPage(),
-          ),
+          // _buildManagementTile(
+          //   context: context,
+          //   icon: Icons.image_search_rounded,
+          //   title: 'Manajemen Data Gambar',
+          //   subtitle: 'Lihat atau hapus gambar bukti yang diunggah.',
+          //   page: const ImageManagementPage(),
+          // ),
            _buildManagementTile(
             context: context,
             icon: Icons.upload_file_rounded,
