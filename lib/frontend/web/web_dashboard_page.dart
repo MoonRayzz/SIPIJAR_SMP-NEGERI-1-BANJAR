@@ -1,10 +1,9 @@
 // File: lib/frontend/web/web_dashboard_page.dart
-// VERSI 3.2 (UNIVERSAL SEARCH)
-// 1. Menghapus Dropdown Filter (Siswa/Kelas).
-// 2. Mengubah logika `_fetchReports` untuk melakukan pencarian GANDA
-//    (Universal Search) ke field 'studentName' DAN 'className' sekaligus.
-// 3. Menggabungkan hasil pencarian dan menghapus duplikat.
-// 4. Tetap mempertahankan fitur Grouping, Expandable, dan PDF.
+// VERSI 3.3 (FITUR NOTIFIKASI CERDAS)
+// 1. Menambahkan Ikon Notifikasi (Lonceng) di AppBar.
+// 2. Menghitung siswa dengan poin >= 21 secara otomatis.
+// 3. Menampilkan Badge jumlah siswa bermasalah.
+// 4. Klik notifikasi -> Auto Filter ke siswa tersebut.
 
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -31,11 +30,13 @@ class _WebDashboardPageState extends State<WebDashboardPage>
   List<DocumentSnapshot> _rawReports = [];
   
   // Data yang sudah dikelompokkan per siswa
-  // Map<NamaSiswa, List<Laporan>>
   Map<String, List<DocumentSnapshot>> _groupedReports = {};
   
+  // DATA NOTIFIKASI (Siswa dengan poin >= 21)
+  // List Map: { 'name': String, 'class': String, 'totalPoints': int, 'level': int }
+  List<Map<String, dynamic>> _alertStudents = [];
+
   bool _isLoading = true;
-  // String _filterType = 'Semua'; // <-- DIHAPUS (Tidak perlu lagi)
   final TextEditingController _filterController = TextEditingController();
 
   pw.Font? _pdfFont;
@@ -66,13 +67,9 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     final reportSnapshot = await _firestore.collection('violation_reports').get();
     if (reportSnapshot.docs.isNotEmpty) {
       final studentNames = reportSnapshot.docs
-          .map((doc) => doc['studentName'] as String)
-          .toSet()
-          .toList();
+          .map((doc) => doc['studentName'] as String).toSet().toList();
       final classNames = reportSnapshot.docs
-          .map((doc) => doc['className'] as String)
-          .toSet()
-          .toList();
+          .map((doc) => doc['className'] as String).toSet().toList();
       studentNames.sort();
       classNames.sort();
       if (mounted) {
@@ -89,81 +86,56 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     _pdfBoldFont = await PdfGoogleFonts.nunitoBold();
   }
 
-  // --- PERBAIKAN LOGIKA SEARCH UNIVERSAL (Pencarian Ganda) ---
+  // --- LOGIKA FETCH & NOTIFIKASI ---
   Future<void> _fetchReports() async {
     setState(() => _isLoading = true);
     try {
       final filterText = _filterController.text.trim();
       List<DocumentSnapshot> searchResults = [];
 
+      // A. LOGIKA PENCARIAN (Sama seperti V3.2)
       if (filterText.isNotEmpty) {
-        // --- LOGIKA PENCARIAN BARU (UNIVERSAL) ---
-        // Kita akan mencari di DUA tempat sekaligus: Nama Siswa DAN Kelas
-        
         String searchLower = filterText.toLowerCase();
-
-        // 1. Query untuk Nama Siswa (Case Insensitive)
         final studentQuery = _firestore.collection('violation_reports')
             .where('studentName_lowercase', isGreaterThanOrEqualTo: searchLower)
             .where('studentName_lowercase', isLessThan: '$searchLower\uf8ff');
-
-        // 2. Query untuk Nama Kelas (Case Sensitive/Exact match biasanya untuk kelas)
-        // Kita gunakan filterText asli untuk kelas (misal "VII A")
         final classQuery = _firestore.collection('violation_reports')
             .where('className', isGreaterThanOrEqualTo: filterText)
             .where('className', isLessThan: '$filterText\uf8ff');
 
-        // Jalankan kedua query secara paralel agar cepat
-        final results = await Future.wait([
-          studentQuery.get(),
-          classQuery.get(),
-        ]);
-
-        // Gabungkan hasil dari kedua query
+        final results = await Future.wait([studentQuery.get(), classQuery.get()]);
         final studentDocs = results[0].docs;
         final classDocs = results[1].docs;
 
-        // Gunakan Set untuk menghapus duplikat (jika ada dokumen yang sama terpanggil)
-        // Menggunakan ID dokumen sebagai kunci unik
         Map<String, DocumentSnapshot> uniqueDocs = {};
-        
-        for (var doc in studentDocs) {
-          uniqueDocs[doc.id] = doc;
-        }
-        for (var doc in classDocs) {
-          uniqueDocs[doc.id] = doc;
-        }
+        for (var doc in studentDocs) uniqueDocs[doc.id] = doc;
+        for (var doc in classDocs) uniqueDocs[doc.id] = doc;
 
         searchResults = uniqueDocs.values.toList();
-
-        // Sortir manual hasil gabungan berdasarkan tanggal (terbaru diatas)
-        // karena hasil merge dari 2 query tidak terurut otomatis
         searchResults.sort((a, b) {
           Timestamp t1 = a['violationDate'] as Timestamp;
           Timestamp t2 = b['violationDate'] as Timestamp;
-          return t2.compareTo(t1); // Descending
+          return t2.compareTo(t1);
         });
-
       } else {
-        // --- JIKA KOSONG, AMBIL SEMUA ---
         final snapshot = await _firestore.collection('violation_reports')
-            .orderBy('violationDate', descending: true)
-            .get();
+            .orderBy('violationDate', descending: true).get();
         searchResults = snapshot.docs;
       }
       
-      // --- PROSES GROUPING ---
-      // Reset Map sebelum mengisi ulang
+      // B. PROSES GROUPING
       Map<String, List<DocumentSnapshot>> grouped = {};
-      
       for (var doc in searchResults) {
         final data = doc.data() as Map<String, dynamic>;
         final name = data['studentName'] ?? 'Tanpa Nama';
-        
-        if (!grouped.containsKey(name)) {
-          grouped[name] = [];
-        }
+        if (!grouped.containsKey(name)) grouped[name] = [];
         grouped[name]!.add(doc);
+      }
+
+      // C. HITUNG NOTIFIKASI (Hanya jika sedang tidak memfilter/Initial Load)
+      // Tujuannya agar notifikasi mencakup SELURUH siswa, bukan cuma yang dicari.
+      if (filterText.isEmpty) {
+        _calculateAlerts(grouped);
       }
 
       if (mounted) {
@@ -179,9 +151,108 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     }
   }
 
+  // --- LOGIKA HITUNG ALERT (Kelipatan 21) ---
+  void _calculateAlerts(Map<String, List<DocumentSnapshot>> allGroupedData) {
+    List<Map<String, dynamic>> alerts = [];
+
+    allGroupedData.forEach((studentName, reports) {
+      int total = 0;
+      String className = '';
+      
+      for (var doc in reports) {
+        final data = doc.data() as Map<String, dynamic>;
+        total += (data['violationPoints'] as num?)?.toInt() ?? 0;
+        if (className.isEmpty) className = data['className'] ?? '';
+      }
+
+      // Aturan: Notifikasi muncul jika poin >= 21
+      if (total >= 21) {
+        // Level Alert: 21-41 (Level 1), 42-62 (Level 2), dst
+        int level = (total / 21).floor(); 
+        alerts.add({
+          'name': studentName,
+          'class': className,
+          'totalPoints': total,
+          'level': level,
+        });
+      }
+    });
+
+    // Urutkan dari poin tertinggi (Prioritas Penanganan)
+    alerts.sort((a, b) => b['totalPoints'].compareTo(a['totalPoints']));
+
+    _alertStudents = alerts;
+  }
+
+  // --- UI DIALOG NOTIFIKASI ---
+  void _showNotificationDialog() {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.warning_amber_rounded, color: colorError),
+              const SizedBox(width: 10),
+              Text('Perhatian Siswa (${_alertStudents.length})'),
+            ],
+          ),
+          content: SizedBox(
+            width: 400, // Lebar dialog
+            height: 400,
+            child: _alertStudents.isEmpty
+                ? const Center(child: Text("Tidak ada siswa yang mencapai batas poin."))
+                : ListView.separated(
+                    itemCount: _alertStudents.length,
+                    separatorBuilder: (ctx, i) => const Divider(),
+                    itemBuilder: (ctx, i) {
+                      final student = _alertStudents[i];
+                      final int level = student['level'];
+                      
+                      // Warna icon berdasarkan tingkat keparahan
+                      Color levelColor = level == 1 ? Colors.orange : colorError;
+
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: levelColor.withOpacity(0.1),
+                          child: Text('$level', style: TextStyle(color: levelColor, fontWeight: FontWeight.bold)),
+                        ),
+                        title: Text(student['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('Kelas: ${student['class']}'),
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: levelColor,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${student['totalPoints']} Poin',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                          ),
+                        ),
+                        onTap: () {
+                          // FITUR PINTAR: Klik notif -> Filter di dashboard
+                          Navigator.pop(context); // Tutup dialog
+                          _filterController.text = student['name']; // Isi search
+                          _fetchReports(); // Jalankan search
+                        },
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Tutup'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   void _resetFilter() {
     _filterController.clear();
-    // Tidak perlu reset _filterType karena sudah dihapus
     _fetchReports();
   }
 
@@ -462,7 +533,7 @@ class _WebDashboardPageState extends State<WebDashboardPage>
     );
   }
 
-  // --- REKAPITULASI VIEW (UI Diupdate: Dropdown dihapus) ---
+  // --- REKAPITULASI VIEW (Update: Ikon Notifikasi Ditambahkan) ---
   Widget _buildRekapitulasiView() {
     return Padding(
       padding: const EdgeInsets.all(24.0),
@@ -474,25 +545,19 @@ class _WebDashboardPageState extends State<WebDashboardPage>
               padding: const EdgeInsets.all(16.0),
               child: Row(
                 children: [
-                  // --- DROPDOWN KATEGORI DIHAPUS DARI SINI ---
-                  
-                  // Text Field Search
                   Expanded(
                     child: TextField(
                         controller: _filterController,
                         decoration: const InputDecoration(
-                            // Label diperbarui agar jelas
                             labelText: 'Cari Nama Siswa atau Kelas...',
                             border: OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.search), // Ikon dipindah ke dalam
+                            prefixIcon: Icon(Icons.search),
                         ),
-                        // Agar bisa search saat tekan Enter
                         onSubmitted: (value) => _fetchReports(),
                     ),
                   ),
                   const SizedBox(width: 16),
                   
-                  // Tombol Cari
                   ElevatedButton(
                       onPressed: _fetchReports,
                       style: ElevatedButton.styleFrom(
@@ -501,7 +566,6 @@ class _WebDashboardPageState extends State<WebDashboardPage>
                           foregroundColor: Colors.white),
                       child: const Text('Cari'),    
                   ),
-                  
                   const SizedBox(width: 8),
                   OutlinedButton(
                       style: OutlinedButton.styleFrom(
@@ -510,7 +574,6 @@ class _WebDashboardPageState extends State<WebDashboardPage>
                       onPressed: _resetFilter, 
                       child: const Text('Reset')
                   ),
-                  
                   const SizedBox(width: 16),
                   ElevatedButton.icon(
                     icon: const Icon(Icons.print),
@@ -543,6 +606,35 @@ class _WebDashboardPageState extends State<WebDashboardPage>
       appBar: AppBar(
         title: const Text('SIPIJAR - Dashboard Web', style: TextStyle(color: Colors.white)),
         backgroundColor: colorPrimary,
+        actions: [
+          // --- IKON NOTIFIKASI BARU ---
+          Stack(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.notifications, color: Colors.white, size: 28),
+                onPressed: _showNotificationDialog,
+                tooltip: 'Siswa dalam pengawasan',
+              ),
+              if (_alertStudents.isNotEmpty)
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '${_alertStudents.length}',
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(width: 16),
+        ],
         bottom: TabBar(
           controller: _tabController,
           tabs: const [
