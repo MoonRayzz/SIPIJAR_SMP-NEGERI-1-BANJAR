@@ -1,12 +1,10 @@
 // File: lib/web/admin/main_admin.dart
-
 import 'package:firebase_core/firebase_core.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; // Import Firestore
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:sipijar/firebase_options.dart';
-import 'package:sipijar/frontend/app_colors.dart';
-import 'package:sipijar/web/utils/global_loader.dart';
+import 'package:sipijar/web/app_colors.dart'; 
 import 'web_dashboard_page.dart';
 
 void main() async {
@@ -16,13 +14,11 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  // --- PERBAIKAN: CARA BARU MENGAKTIFKAN CACHE BROWSER ---
-  // Menggunakan 'settings', bukan 'enablePersistence'
+  // OPTIMASI: Konfigurasi Cache Firestore Web (IndexedDB)
   FirebaseFirestore.instance.settings = const Settings(
-    persistenceEnabled: true,
-    cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+    persistenceEnabled: true, // Cache lokal aktif
+    cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED, // Tidak membatasi ukuran cache
   );
-  // ------------------------------------------------------
 
   await initializeDateFormatting('id_ID', null);
 
@@ -35,17 +31,19 @@ class WebAdminApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SIPIJAR - Admin Dashboard',
+      title: 'SIPIJAR Admin',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
+        scaffoldBackgroundColor: colorBackground,
         primaryColor: colorPrimary,
-        colorScheme: ColorScheme.fromSeed(seedColor: colorPrimary),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: colorPrimary,
+          surface: colorSurfaceContainerLowest, 
+          error: colorError,
+        ),
         useMaterial3: true,
-        fontFamily: 'Nunito',
+        fontFamily: 'Inter', // Pastikan font ini terdaftar di pubspec.yaml
       ),
-      builder: (context, child) {       
-        return GlobalLoader.init(context, child);
-      },
       home: const WebDashboardPage(),
     );
   }

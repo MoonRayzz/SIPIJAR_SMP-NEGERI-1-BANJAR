@@ -1,5 +1,6 @@
+// File: lib/web/admin/components/footer_admin.dart
 import 'package:flutter/material.dart';
-import 'package:sipijar/frontend/app_colors.dart'; // Sesuaikan path
+import 'package:sipijar/web/app_colors.dart'; // Menggunakan warna khusus web
 
 class FooterAdmin extends StatelessWidget {
   const FooterAdmin({super.key});
@@ -8,21 +9,21 @@ class FooterAdmin extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 24),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: Colors.grey.shade200)),
+      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 32), 
+      decoration: const BoxDecoration(
+        color: colorSurfaceContainerLowest,
+        border: Border(top: BorderSide(color: colorOutlineVariant, width: 0.5)),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween, // Kiri-Kanan
+        mainAxisAlignment: MainAxisAlignment.spaceBetween, 
         children: [
           const Text(
             "© 2025 SIPIJAR - Sistem Informasi Pelanggaran Pelajar",
-            style: TextStyle(color: Colors.grey, fontSize: 12),
+            style: TextStyle(color: colorOutline, fontSize: 12),
           ),
           Row(
             children: const [
-              Text("Versi 2.0.0", style: TextStyle(color: Colors.grey, fontSize: 12)),
+              Text("Versi 3.0.0", style: TextStyle(color: colorOutline, fontSize: 12)),
               SizedBox(width: 20),
               Text("Made with ❤️ | AM UNDIKSHA 2025", style: TextStyle(color: colorPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
             ],

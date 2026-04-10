@@ -1,9 +1,11 @@
 // File: lib/web/admin/manajemen/manajemen_siswa_page.dart
-// ignore_for_file: deprecated_member_use, duplicate_ignore, use_build_context_synchronously
+// ignore_for_file: deprecated_member_use, use_build_context_synchronously, curly_braces_in_flow_control_structures
 
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:sipijar/frontend/app_colors.dart';
+import 'package:sipijar/web/app_colors.dart';
+import 'package:sipijar/web/utils/skeleton_loader.dart';
 
 class ManajemenSiswaPage extends StatefulWidget {
   const ManajemenSiswaPage({super.key});
@@ -15,11 +17,18 @@ class ManajemenSiswaPage extends StatefulWidget {
 class _ManajemenSiswaPageState extends State<ManajemenSiswaPage> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
 
   List<DocumentSnapshot> _students = [];
   List<DocumentSnapshot> _allClasses = [];
+  
+  // OPTIMASI: Map untuk pencarian nama kelas instan (O(1) complexity)
+  Map<String, String> _classMap = {};
 
-  // ignore: unused_field
+  int _totalSiswaGlobal = 0;
+  int _totalLakiGlobal = 0;
+  int _totalPerempuanGlobal = 0;
+
   bool _isLoading = true;
   bool _isLoadingMore = false;
   bool _hasMore = true;
@@ -28,46 +37,74 @@ class _ManajemenSiswaPageState extends State<ManajemenSiswaPage> {
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _nisnController = TextEditingController();
-  String _selectedGender = 'L';
+  String _selectedGender = 'Laki-laki'; 
   DocumentSnapshot? _selectedClass;
 
   @override
   void initState() {
     super.initState();
     _fetchInitialData();
+    // Listener untuk Infinite Scroll yang lebih responsif di Web
+    _scrollController.addListener(() {
+      if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 300) {
+        if (!_isLoadingMore && _hasMore) _fetchStudents();
+      }
+    });
   }
 
-  // --- HELPER POP-UP ---
-  Future<void> _showResultDialog({required String title, required String message, bool isSuccess = false}) async {
-    if (!mounted) return;
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(isSuccess ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,
-                color: isSuccess ? Colors.green[600] : colorError),
-            const SizedBox(width: 10),
-            Expanded(child: Text(title)),
-          ],
-        ),
-        content: Text(message),
-        actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK'))],
-      ),
-    );
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _scrollController.dispose();
+    _nameController.dispose();
+    _nisnController.dispose();
+    super.dispose();
   }
+
+  // --- DATABASE LOGIC ---
 
   Future<void> _fetchInitialData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
-    await _fetchClasses();
-    await _fetchStudents();
+    await Future.wait([
+      _fetchClasses(),
+      _fetchGlobalStats(),
+      _fetchStudents(isSearch: true),
+    ]);
     if (mounted) setState(() => _isLoading = false);
+  }
+
+  Future<void> _fetchGlobalStats() async {
+    try {
+      final collection = _firestore.collection('students');
+      // Jalankan 3 query hitung secara paralel (Sangat Cepat)
+      final results = await Future.wait([
+        collection.count().get(),
+        collection.where('gender', isEqualTo: 'Laki-laki').count().get(),
+        collection.where('gender', isEqualTo: 'Perempuan').count().get(),
+      ]);
+
+      if (mounted) {
+        setState(() {
+          _totalSiswaGlobal = results[0].count ?? 0;
+          _totalLakiGlobal = results[1].count ?? 0;
+          _totalPerempuanGlobal = results[2].count ?? 0;
+        });
+      }
+    } catch (e) {
+      debugPrint("Gagal ambil statistik: $e");
+    }
   }
 
   Future<void> _fetchClasses() async {
     try {
-      var snap = await _firestore.collection('classes').orderBy('className').get();
-      if (mounted) setState(() => _allClasses = snap.docs);
+      var snap = await _firestore.collection('classes').orderBy('className').get(const GetOptions(source: Source.serverAndCache));
+      if (mounted) {
+        _allClasses = snap.docs;
+        // Bangun cache Map untuk lookup kelas
+        _classMap = {for (var doc in snap.docs) doc.reference.path: doc.get('className') ?? '-'};
+        setState(() {});
+      }
     } catch (_) {}
   }
 
@@ -77,7 +114,6 @@ class _ManajemenSiswaPageState extends State<ManajemenSiswaPage> {
       _students = [];
       _lastDocument = null;
       _hasMore = true;
-      setState(() => _isLoading = true);
     } else {
       setState(() => _isLoadingMore = true);
     }
@@ -102,13 +138,179 @@ class _ManajemenSiswaPageState extends State<ManajemenSiswaPage> {
       if (mounted) {
         setState(() {
           _students.addAll(snap.docs);
-          _isLoading = false;
           _isLoadingMore = false;
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _isLoading = false; _isLoadingMore = false; });
+      if (mounted) setState(() => _isLoadingMore = false);
     }
+  }
+
+  // --- UI WIDGETS ---
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: colorBackground,
+      body: CustomScrollView(
+        controller: _scrollController,
+        slivers: [
+          _buildAppBar(),
+          _buildStatCards(),
+          _buildSearchArea(),
+          _buildStudentList(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAppBar() {
+    return SliverAppBar(
+      expandedHeight: 120, floating: true, pinned: true,
+      backgroundColor: colorSurfaceContainerLowest, elevation: 0,
+      flexibleSpace: FlexibleSpaceBar(
+        titlePadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+        centerTitle: false,
+        title: const Text("Database Siswa Aktif", style: TextStyle(color: colorOnSurface, fontWeight: FontWeight.w800, fontSize: 18)),
+      ),
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 32, top: 12, bottom: 12),
+          child: ElevatedButton.icon(
+            onPressed: () => _showFormDialog(),
+            icon: const Icon(Icons.person_add_alt_1_rounded, size: 20),
+            label: const Text("Registrasi Siswa"),
+            style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+          ),
+        )
+      ],
+    );
+  }
+
+  Widget _buildStatCards() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 8, 32, 24),
+        child: Row(
+          children: [
+            _buildStatItem("Total Terdaftar", "$_totalSiswaGlobal", Icons.groups_rounded, colorPrimary),
+            const SizedBox(width: 24),
+            _buildStatItem("Laki-laki", "$_totalLakiGlobal", Icons.male_rounded, Colors.blue),
+            const SizedBox(width: 24),
+            _buildStatItem("Perempuan", "$_totalPerempuanGlobal", Icons.female_rounded, Colors.pink),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchArea() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: colorSurfaceContainerLowest, borderRadius: BorderRadius.circular(16), border: Border.all(color: colorOutlineVariant.withValues(alpha: 0.5))),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchController,
+                  onSubmitted: (_) => _fetchStudents(isSearch: true),
+                  decoration: const InputDecoration(hintText: "Cari nama lengkap atau NISN...", prefixIcon: Icon(Icons.search_rounded, color: colorOutline), border: InputBorder.none),
+                ),
+              ),
+              const SizedBox(width: 12),
+              ElevatedButton(
+                onPressed: () => _fetchStudents(isSearch: true),
+                style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16)),
+                child: const Text("Cari"),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStudentList() {
+    if (_isLoading) {
+      return SliverPadding(
+        padding: const EdgeInsets.all(32),
+        sliver: SliverList(delegate: SliverChildBuilderDelegate((ctx, i) => _buildSkeletonRow(), childCount: 5)),
+      );
+    }
+
+    return SliverPadding(
+      padding: const EdgeInsets.all(32),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate(
+          (context, index) {
+            if (index == _students.length) {
+               return _hasMore 
+                  ? const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))
+                  : const Center(child: Padding(padding: EdgeInsets.all(16), child: Text("Semua data telah dimuat", style: TextStyle(color: colorOutline, fontSize: 12))));
+            }
+            return _buildStudentCard(_students[index]);
+          },
+          childCount: _students.length + 1,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStudentCard(DocumentSnapshot doc) {
+    final data = doc.data() as Map<String, dynamic>;
+    final bool isMale = (data['gender']?.toString().toLowerCase().startsWith('l') ?? true);
+    final int points = (data['totalViolationPoints'] as num? ?? 0).toInt();
+
+    // OPTIMASI: Ambil dari classMap (Instan, tidak ada lag)
+    final DocumentReference? ref = data['currentClassRef'] as DocumentReference?;
+    final String className = _classMap[ref?.path] ?? "Tidak Terdaftar";
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(color: colorSurfaceContainerLowest, borderRadius: BorderRadius.circular(16), border: Border.all(color: colorOutlineVariant.withValues(alpha: 0.3))),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 28,
+              backgroundColor: (isMale ? Colors.blue : Colors.pink).withValues(alpha: 0.1),
+              child: Icon(isMale ? Icons.face_rounded : Icons.face_3_rounded, color: isMale ? Colors.blue : Colors.pink, size: 30),
+            ),
+            const SizedBox(width: 20),
+            Expanded(
+              flex: 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(data['studentName'] ?? '-', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                  const SizedBox(height: 4),
+                  Text("NISN: ${data['nisn'] ?? '-'} • $className", style: const TextStyle(color: colorOutline, fontSize: 13)),
+                ],
+              ),
+            ),
+            Expanded(
+              flex: 2,
+              child: Column(
+                children: [
+                  Text("$points", style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: points >= 61 ? colorError : (points >= 21 ? Colors.orange : Colors.green))),
+                  const Text("POIN DISIPLIN", style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: colorOutline)),
+                ],
+              ),
+            ),
+            Row(
+              children: [
+                IconButton(icon: const Icon(Icons.edit_note_rounded, color: colorPrimary, size: 26), onPressed: () => _showFormDialog(doc)),
+                IconButton(icon: const Icon(Icons.delete_sweep_rounded, color: colorError, size: 26), onPressed: () => _deleteStudent(doc.id)),
+              ],
+            )
+          ],
+        ),
+      ),
+    );
   }
 
   void _showFormDialog([DocumentSnapshot? studentDoc]) {
@@ -120,206 +322,101 @@ class _ManajemenSiswaPageState extends State<ManajemenSiswaPage> {
       final data = studentDoc.data() as Map<String, dynamic>;
       _nameController.text = data['studentName'];
       _nisnController.text = data['nisn'] ?? '';
-      _selectedGender = data['gender'] ?? 'L';
+      String currentG = data['gender']?.toString() ?? 'Laki-laki';
+      _selectedGender = currentG.startsWith('L') ? 'Laki-laki' : 'Perempuan';
 
       DocumentReference? classRef = data['currentClassRef'] as DocumentReference?;
       if (classRef != null && _allClasses.isNotEmpty) {
-        try {
-          _selectedClass = _allClasses.firstWhere((doc) => doc.reference == classRef);
-        } catch (_) {}
+        try { _selectedClass = _allClasses.firstWhere((doc) => doc.reference.path == classRef.path); } catch (_) {}
       }
     } else {
-      _nameController.clear();
-      _nisnController.clear();
-      _selectedGender = 'L';
+      _nameController.clear(); _nisnController.clear(); _selectedGender = 'Laki-laki';
     }
 
     showDialog(
       context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text(studentDoc == null ? 'Tambah Siswa' : 'Edit Siswa'),
-              content: Container(
-                constraints: const BoxConstraints(maxWidth: 400),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(controller: _nameController, decoration: const InputDecoration(labelText: 'Nama Siswa *')),
-                      const SizedBox(height: 16),
-                      TextField(controller: _nisnController, decoration: const InputDecoration(labelText: 'NISN')),
-                      const SizedBox(height: 16),
-                      DropdownButtonFormField<DocumentSnapshot>(
-                        // ignore: deprecated_member_use
-                        value: _selectedClass,
-                        isExpanded: true,
-                        hint: const Text('Pilih Kelas *'),
-                        items: _allClasses.map((doc) {
-                          return DropdownMenuItem(value: doc, child: Text((doc.data() as Map)['className'] ?? '-'));
-                        }).toList(),
-                        onChanged: (val) => setDialogState(() => _selectedClass = val),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          const Text("Gender: "),
-                          Radio(value: 'L', groupValue: _selectedGender, onChanged: (v) => setDialogState(() => _selectedGender = v!)),
-                          const Text("L"),
-                          Radio(value: 'P', groupValue: _selectedGender, onChanged: (v) => setDialogState(() => _selectedGender = v!)),
-                          const Text("P"),
-                        ],
-                      ),
-                    ],
-                  ),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(studentDoc == null ? 'Registrasi Siswa' : 'Edit Siswa'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: _nameController, decoration: const InputDecoration(labelText: 'Nama Lengkap', border: OutlineInputBorder())),
+                const SizedBox(height: 16),
+                TextField(controller: _nisnController, decoration: const InputDecoration(labelText: 'NISN', border: OutlineInputBorder())),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<DocumentSnapshot>(
+                  value: _selectedClass, isExpanded: true, hint: const Text('Pilih Kelas'),
+                  items: _allClasses.map((doc) => DropdownMenuItem(value: doc, child: Text((doc.data() as Map)['className'] ?? '-'))).toList(),
+                  onChanged: (val) => setDialogState(() => _selectedClass = val),
+                  decoration: const InputDecoration(border: OutlineInputBorder()),
                 ),
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text("Batal")),
-                ElevatedButton(
-                  onPressed: () async {
-                    if (_nameController.text.isEmpty || _selectedClass == null) {
-                      _showResultDialog(title: 'Error', message: 'Nama dan Kelas wajib diisi');
-                      return;
-                    }
-
-                    final data = {
-                      'studentName': _nameController.text,
-                      'nisn': _nisnController.text,
-                      'gender': _selectedGender,
-                      'currentClassRef': _selectedClass!.reference,
-                      'studentName_lowercase': _nameController.text.toLowerCase(),
-                      'totalViolationPoints': (studentDoc?.data() as Map?)?['totalViolationPoints'] ?? 0,
-                    };
-
-                    try {
-                      if (docId == null) {
-                        await _firestore.collection('students').add(data);
-                      } else {
-                        await _firestore.collection('students').doc(docId).update(data);
-                      }
-                      if (mounted) {
-                        Navigator.pop(context);
-                        _showResultDialog(title: 'Berhasil', message: 'Data siswa disimpan', isSuccess: true);
-                        _searchController.clear();
-                        _fetchStudents(isSearch: true);
-                      }
-                    } catch (e) {
-                      _showResultDialog(title: 'Gagal', message: '$e');
-                    }
-                  },
-                  child: const Text("Simpan"),
-                )
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  value: _selectedGender,
+                  items: ['Laki-laki', 'Perempuan'].map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                  onChanged: (val) => setDialogState(() => _selectedGender = val!),
+                  decoration: const InputDecoration(labelText: "Jenis Kelamin", border: OutlineInputBorder()),
+                ),
               ],
-            );
-          },
-        );
-      },
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text("Batal")),
+            ElevatedButton(
+              onPressed: () async {
+                if (_nameController.text.isEmpty || _selectedClass == null) return;
+                final data = {
+                  'studentName': _nameController.text.trim(),
+                  'nisn': _nisnController.text.trim(),
+                  'gender': _selectedGender,
+                  'currentClassRef': _selectedClass!.reference,
+                  'studentName_lowercase': _nameController.text.trim().toLowerCase(),
+                  'totalViolationPoints': (studentDoc?.data() as Map?)?['totalViolationPoints'] ?? 0,
+                };
+                if (docId == null) await _firestore.collection('students').add(data);
+                else await _firestore.collection('students').doc(docId).update(data);
+                await _fetchGlobalStats();
+                Navigator.pop(context);
+                _fetchStudents(isSearch: true);
+              },
+              child: const Text("Simpan"),
+            )
+          ],
+        ),
+      ),
     );
   }
 
   Future<void> _deleteStudent(String docId) async {
-    bool confirm = await showDialog(context: context, builder: (ctx) => AlertDialog(
-      title: const Text("Hapus Siswa?"),
-      content: const Text("Yakin ingin menghapus siswa ini secara permanen?"),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Batal")),
-        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), style: ElevatedButton.styleFrom(backgroundColor: colorError, foregroundColor: Colors.white), child: const Text("Hapus")),
-      ],
-    )) ?? false;
-
+    bool confirm = await showDialog(context: context, builder: (ctx) => AlertDialog(title: const Text("Hapus Siswa?"), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("Batal")), ElevatedButton(onPressed: () => Navigator.pop(ctx, true), style: ElevatedButton.styleFrom(backgroundColor: colorError, foregroundColor: Colors.white), child: const Text("Hapus"))]));
     if (confirm) {
-      try {
-        await _firestore.collection('students').doc(docId).delete();
-        _showResultDialog(title: "Berhasil", message: "Siswa dihapus", isSuccess: true);
-        _fetchStudents(isSearch: true);
-      } catch (e) {
-        _showResultDialog(title: "Gagal", message: "$e");
-      }
+      await _firestore.collection('students').doc(docId).delete();
+      await _fetchGlobalStats();
+      _fetchStudents(isSearch: true);
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: colorBackground,
-      appBar: AppBar(title: const Text("Manajemen Siswa", style: TextStyle(color: Colors.white)), backgroundColor: colorPrimary, iconTheme: const IconThemeData(color: Colors.white)),
-      body: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 900),
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      decoration: const InputDecoration(hintText: "Cari Nama Siswa...", prefixIcon: Icon(Icons.search), border: OutlineInputBorder()),
-                      onSubmitted: (_) => _fetchStudents(isSearch: true),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(onPressed: () => _fetchStudents(isSearch: true), style: ElevatedButton.styleFrom(backgroundColor: colorAccent, foregroundColor: Colors.white, padding: const EdgeInsets.all(16)), child: const Icon(Icons.search)),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (info) {
-                    if (!_isLoadingMore && _hasMore && info.metrics.pixels >= info.metrics.maxScrollExtent - 200) {
-                      _fetchStudents();
-                      return true;
-                    }
-                    return false;
-                  },
-                  child: ListView.builder(
-                    itemCount: _students.length + (_hasMore ? 1 : 0),
-                    itemBuilder: (context, index) {
-                      if (index == _students.length) return const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()));
-                      
-                      final doc = _students[index];
-                      final data = doc.data() as Map<String, dynamic>;
-                      
-                      // Cari Nama Kelas
-                      String className = "Loading...";
-                      DocumentReference? ref = data['currentClassRef'] as DocumentReference?;
-                      if (ref != null && _allClasses.isNotEmpty) {
-                        try {
-                          className = (_allClasses.firstWhere((c) => c.reference == ref).data() as Map)['className'];
-                        } catch (_) { className = "Kelas Tidak Valid"; }
-                      }
-
-                      return Card(
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        child: ListTile(
-                          leading: Icon(data['gender'] == 'P' ? Icons.female : Icons.male, color: colorPrimary),
-                          title: Text(data['studentName'] ?? '-', style: const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text("NISN: ${data['nisn'] ?? '-'} • Kelas: $className"),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(icon: const Icon(Icons.edit, color: colorAccent), onPressed: () => _showFormDialog(doc)),
-                              IconButton(icon: const Icon(Icons.delete, color: colorError), onPressed: () => _deleteStudent(doc.id)),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
+  Widget _buildStatItem(String label, String value, IconData icon, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(color: colorSurfaceContainerLowest, borderRadius: BorderRadius.circular(16), border: Border.all(color: colorOutlineVariant.withValues(alpha: 0.5))),
+        child: Row(
+          children: [
+            Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)), child: Icon(icon, color: color)),
+            const SizedBox(width: 16),
+            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: colorOutline, fontSize: 11, fontWeight: FontWeight.bold)), Text(value, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900))]),
+          ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showFormDialog(),
-        backgroundColor: colorPrimary,
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const Text("Tambah Siswa", style: TextStyle(color: Colors.white)),
-      ),
     );
+  }
+
+  Widget _buildSkeletonRow() {
+    return Padding(padding: const EdgeInsets.only(bottom: 16), child: SkeletonUI(height: 85, borderRadius: BorderRadius.circular(16)));
   }
 }

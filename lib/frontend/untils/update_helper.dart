@@ -1,6 +1,8 @@
 // File: lib/frontend/utils/update_helper.dart
 // Class khusus untuk menangani Notifikasi Update
 
+// ignore_for_file: use_build_context_synchronously
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../app_colors.dart'; // Sesuaikan path jika perlu

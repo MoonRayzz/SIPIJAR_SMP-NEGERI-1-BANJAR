@@ -1,12 +1,10 @@
 // File: lib/web/publik/main_publik.dart
-
 import 'package:firebase_core/firebase_core.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; // Import Firestore
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:sipijar/firebase_options.dart';
 import 'package:sipijar/frontend/app_colors.dart';
-import 'package:sipijar/web/utils/global_loader.dart';
 import 'publik_home_page.dart';
 
 void main() async {
@@ -16,13 +14,10 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  // --- PERBAIKAN: CARA BARU MENGAKTIFKAN CACHE BROWSER ---
-  // Menggunakan 'settings', bukan 'enablePersistence'
   FirebaseFirestore.instance.settings = const Settings(
     persistenceEnabled: true,
     cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
   );
-  // ------------------------------------------------------
 
   await initializeDateFormatting('id_ID', null);
 
@@ -39,13 +34,14 @@ class PublikApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         primaryColor: colorPrimary,
-        colorScheme: ColorScheme.fromSeed(seedColor: colorPrimary),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: colorPrimary,
+          surface: colorBackground, // Disesuaikan dengan Material 3
+        ),
         useMaterial3: true,
         fontFamily: 'Nunito',
       ),
-      builder: (context, child) {       
-        return GlobalLoader.init(context, child);
-      },
+      // PERBAIKAN: GlobalLoader.init dihapus karena kita pakai Skeleton
       home: const PublikHomePage(),
     );
   }

@@ -1,6 +1,8 @@
 // File: lib/frontend/contens/violation_chart.dart
 // VERSI FIX: Menampilkan TITIK (DOTS) pada setiap hari.
 
+// ignore_for_file: deprecated_member_use
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:sipijar/frontend/app_colors.dart';

@@ -1,19 +1,14 @@
 // File: lib/web/admin/manajemen/edit_laporan_page.dart
-// VERSI 2.0 (FIX PHOTO LOAD FROM SPLIT COLLECTION)
-// Perbaikan:
-// 1. Mengambil foto dari 'violation_photos' saat inisialisasi jika ada flag 'hasPhoto'.
-// 2. Menyimpan foto kembali ke 'violation_photos' saat update (agar konsisten).
+// VERSI 3.1 (FIX TEACHER FIELD & EDIT LOGIC)
 
-// ignore_for_file: unnecessary_import, prefer_iterable_wheretype, use_build_context_synchronously, deprecated_member_use, avoid_print
+// ignore_for_file: unused_field, prefer_iterable_wheretype, deprecated_member_use
 
 import 'dart:convert';
-import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'; // Untuk kIsWeb
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
-import 'package:sipijar/frontend/app_colors.dart';
+import 'package:sipijar/web/app_colors.dart';
 
 class EditLaporanPage extends StatefulWidget {
   final DocumentSnapshot reportDoc;
@@ -50,60 +45,43 @@ class _EditLaporanPageState extends State<EditLaporanPage> {
     _loadInitialData();
   }
 
-  // --- HELPER POP-UP ---
-  Future<void> _showResultDialog({required String title, required String message, bool isSuccess = false}) async {
-    if (!mounted) return;
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(isSuccess ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,
-                color: isSuccess ? Colors.green[600] : colorError),
-            const SizedBox(width: 10),
-            Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18))),
-          ],
-        ),
-        content: Text(message),
-        actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK'))],
-      ),
-    );
-  }
-
   Future<void> _loadInitialData() async {
     setState(() => _isLoadingMasters = true);
     try {
+      // Ambil data master tanpa orderBy yang spesifik dulu untuk menghindari error Index jika field berbeda
       final results = await Future.wait([
-        _firestore.collection('students').orderBy('studentName').get(),
-        _firestore.collection('teachers').orderBy('name').get(),
-        _firestore.collection('regulation_categories').orderBy('categoryName').get(),
+        _firestore.collection('students').get(),
+        _firestore.collection('teachers').get(),
+        _firestore.collection('regulation_categories').get(),
       ]);
 
-      _allStudents = results[0].docs;
-      _allTeachers = results[1].docs;
-      _violationCategories = results[2].docs;
+      _allStudents = results[0].docs..sort((a, b) => (a['studentName'] ?? '').compareTo(b['studentName'] ?? ''));
+      
+      // Handle Sorting Guru (Cek field 'teacherName' atau 'name')
+      _allTeachers = results[1].docs..sort((a, b) {
+        String nameA = (a.data() as Map)['teacherName'] ?? (a.data() as Map)['name'] ?? '';
+        String nameB = (b.data() as Map)['teacherName'] ?? (b.data() as Map)['name'] ?? '';
+        return nameA.compareTo(nameB);
+      });
 
-      // Load Existing Data
+      _violationCategories = results[2].docs..sort((a, b) => (a['categoryName'] ?? '').compareTo(b['categoryName'] ?? ''));
+
       final data = widget.reportDoc.data() as Map<String, dynamic>?;
       if (data == null) return;
 
-      // Student
+      // 1. Map Student Reference
       DocumentReference? studentRef = data['studentRef'] as DocumentReference?;
       if (studentRef != null) {
-        try {
-          _selectedStudent = _allStudents.firstWhere((doc) => doc.reference == studentRef);
-        } catch (_) {}
+        try { _selectedStudent = _allStudents.firstWhere((doc) => doc.id == studentRef.id); } catch (_) {}
       }
 
-      // Teacher
+      // 2. Map Teacher Reference
       DocumentReference? teacherRef = data['teacherRef'] as DocumentReference?;
       if (teacherRef != null) {
-        try {
-          _selectedTeacher = _allTeachers.firstWhere((doc) => doc.reference == teacherRef);
-        } catch (_) {}
+        try { _selectedTeacher = _allTeachers.firstWhere((doc) => doc.id == teacherRef.id); } catch (_) {}
       }
 
-      // Category
+      // 3. Map Category
       String? categoryName = data['violationCategory'];
       if (categoryName != null) {
         try {
@@ -113,39 +91,31 @@ class _EditLaporanPageState extends State<EditLaporanPage> {
         } catch (_) {}
       }
 
-      // Violation Detail
+      // 4. Map Specific Violation
       String? violationDesc = data['violationDescription'];
       if (violationDesc != null && _specificViolations.isNotEmpty) {
-        try {
-          _selectedViolation = _specificViolations.firstWhere((v) => v['description'] == violationDesc);
-        } catch (_) {}
+        try { _selectedViolation = _specificViolations.firstWhere((v) => v['description'] == violationDesc); } catch (_) {}
       }
 
-      // Date
+      // 5. Date
       final date = (data['violationDate'] as Timestamp?)?.toDate();
-      _tanggalController.text = date != null
-          ? DateFormat('d MMMM yyyy', 'id_ID').format(date)
-          : DateFormat('d MMMM yyyy', 'id_ID').format(DateTime.now());
+      if (date != null) {
+        _tanggalController.text = DateFormat('d MMMM yyyy', 'id_ID').format(date);
+      }
       
-      // --- LOGIKA LOAD FOTO BARU ---
-      _photoBase64 = data['photoBase64'] as String?; // Cek Legacy dulu
+      // 6. Split Photo Logic
+      _photoBase64 = data['photoBase64'] as String?; 
       bool hasPhotoFlag = data['hasPhoto'] ?? false;
 
-      // Jika legacy kosong TAPI flag true, ambil dari split collection
       if ((_photoBase64 == null || _photoBase64!.isEmpty) && hasPhotoFlag) {
-        try {
-          DocumentSnapshot photoSnap = await _firestore.collection('violation_photos').doc(widget.reportDoc.id).get();
-          if (photoSnap.exists) {
-            _photoBase64 = photoSnap['photoBase64'];
-          }
-        } catch (e) {
-          print("Gagal mengambil foto terpisah: $e");
+        DocumentSnapshot photoSnap = await _firestore.collection('violation_photos').doc(widget.reportDoc.id).get();
+        if (photoSnap.exists) {
+          setState(() => _photoBase64 = (photoSnap.data() as Map)['photoBase64']);
         }
       }
-      // -----------------------------
 
     } catch (e) {
-      if (mounted) _showResultDialog(title: 'Error', message: 'Gagal memuat data: $e');
+      _showSnack("Gagal memuat data: $e");
     } finally {
       if (mounted) setState(() => _isLoadingMasters = false);
     }
@@ -161,227 +131,254 @@ class _EditLaporanPageState extends State<EditLaporanPage> {
     _specificViolations = typedRules;
   }
 
-  void _fetchViolationsWithSetState(DocumentSnapshot categoryDoc) {
-    _fetchViolationsInternal(categoryDoc);
-    if (mounted) {
-      setState(() {
-        _selectedViolation = null;
-      });
-    }
-  }
-
-  Future<void> _pickImage(ImageSource source) async {
+  Future<void> _pickImage() async {
     final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(source: source); // XFile
+    final pickedFile = await picker.pickImage(source: ImageSource.gallery);
     if (pickedFile != null && mounted) {
+      final bytes = await pickedFile.readAsBytes();
       setState(() {
+        _photoBase64 = base64Encode(bytes);
         _selectedImageFile = pickedFile;
-        _photoBase64 = null; // Reset foto lama jika ada foto baru
       });
     }
   }
 
-  // --- LOGIKA UPDATE LENGKAP (V6.0 Split Photo) ---
   Future<void> _updateReport() async {
-    if (_selectedStudent == null || _selectedViolation == null || _selectedTeacher == null || 
-        _tanggalController.text.isEmpty || _selectedViolationCategory == null) {
-      _showResultDialog(title: 'Input Tidak Lengkap', message: 'Harap lengkapi semua data!');
-      return;
-    }
-
-    DateTime? reportDate;
-    try {
-      reportDate = DateFormat('d MMMM yyyy', 'id_ID').parse(_tanggalController.text);
-    } catch (e) {
-      _showResultDialog(title: 'Error', message: 'Format tanggal salah');
+    if (_selectedStudent == null || _selectedViolation == null || _selectedTeacher == null || _tanggalController.text.isEmpty) {
+      _showSnack("Mohon lengkapi semua data!");
       return;
     }
 
     setState(() => _isSaving = true);
     try {
       final WriteBatch batch = _firestore.batch();
-      
-      // 1. Handle Gambar Baru (Jika ada perubahan)
-      String? newImageBase64;
-      if (_selectedImageFile != null) {
-        final bytes = await _selectedImageFile!.readAsBytes();
-        newImageBase64 = base64Encode(bytes);
-      } else {
-        newImageBase64 = _photoBase64; // Gunakan foto lama jika tidak diganti
-      }
+      DateTime reportDate = DateFormat('d MMMM yyyy', 'id_ID').parse(_tanggalController.text);
 
-      // 2. Data Update Utama
       final studentData = _selectedStudent!.data() as Map<String, dynamic>;
       final teacherData = _selectedTeacher!.data() as Map<String, dynamic>;
-      DocumentReference classRef = studentData['currentClassRef'] as DocumentReference;
-      DocumentSnapshot classSnap = await classRef.get();
-      final classData = classSnap.data() as Map<String, dynamic>;
-      
-      final int newPoints = (_selectedViolation!['points'] as num).toInt();
-      final DocumentReference newStudentRef = _selectedStudent!.reference;
+      final String finalTeacherName = teacherData['teacherName'] ?? teacherData['name'] ?? 'Guru';
 
-      // DATA LAPORAN (Tanpa Foto Besar)
+      final int newPoints = (_selectedViolation!['points'] as num).toInt();
+      
       final updatedReportData = {
-        'studentRef': newStudentRef,
-        'classRef': classRef,
+        'studentRef': _selectedStudent!.reference,
         'teacherRef': _selectedTeacher!.reference,
         'studentName': studentData['studentName'],
-        'className': classData['className'],
-        'reportingTeacherName': teacherData['name'],
+        'className': studentData['className'] ?? '-', 
+        'reportingTeacherName': finalTeacherName,
         'violationCategory': (_selectedViolationCategory!.data() as Map<String, dynamic>)['categoryName'],
         'violationDescription': _selectedViolation!['description'],
         'violationPoints': newPoints,
         'violationDate': Timestamp.fromDate(reportDate),
-        
-        // PENTING: Kosongkan field legacy, gunakan flag
         'photoBase64': null, 
-        'hasPhoto': (newImageBase64 != null && newImageBase64.isNotEmpty),
+        'hasPhoto': (_photoBase64 != null && _photoBase64!.isNotEmpty),
       };
-      
-      // 3. Batch: Update Laporan Utama
+
       batch.update(widget.reportDoc.reference, updatedReportData);
 
-      // 4. Batch: Simpan Foto ke Koleksi Terpisah (Jika ada foto)
-      if (newImageBase64 != null && newImageBase64.isNotEmpty) {
-        final photoDocRef = _firestore.collection('violation_photos').doc(widget.reportDoc.id);
-        batch.set(photoDocRef, {'photoBase64': newImageBase64});
+      if (_photoBase64 != null && _photoBase64!.isNotEmpty) {
+        batch.set(_firestore.collection('violation_photos').doc(widget.reportDoc.id), {'photoBase64': _photoBase64});
       }
 
-      // 5. Batch: Sinkronisasi Poin Siswa
-      final oldReportData = widget.reportDoc.data() as Map<String, dynamic>;
-      final DocumentReference? oldStudentRef = oldReportData['studentRef'] as DocumentReference?;
-      final int oldPoints = (oldReportData['violationPoints'] as num?)?.toInt() ?? 0;
+      final oldData = widget.reportDoc.data() as Map<String, dynamic>;
+      final DocumentReference? oldStudentRef = oldData['studentRef'] as DocumentReference?;
+      final int oldPoints = (oldData['violationPoints'] as num?)?.toInt() ?? 0;
 
-      if (oldStudentRef?.path == newStudentRef.path) {
-        // Siswa Sama: Adjust selisih
+      if (oldStudentRef?.id == _selectedStudent!.id) {
         int diff = newPoints - oldPoints;
-        if (diff != 0) {
-          batch.update(newStudentRef, {'totalViolationPoints': FieldValue.increment(diff)});
-        }
+        if (diff != 0) batch.update(_selectedStudent!.reference, {'totalViolationPoints': FieldValue.increment(diff)});
       } else {
-        // Siswa Berubah
-        if (oldStudentRef != null && oldPoints != 0) {
-          batch.update(oldStudentRef, {'totalViolationPoints': FieldValue.increment(-oldPoints)});
-        }
-        if (newPoints != 0) {
-          batch.update(newStudentRef, {'totalViolationPoints': FieldValue.increment(newPoints)});
-        }
+        if (oldStudentRef != null) batch.update(oldStudentRef, {'totalViolationPoints': FieldValue.increment(-oldPoints)});
+        batch.update(_selectedStudent!.reference, {'totalViolationPoints': FieldValue.increment(newPoints)});
       }
 
       await batch.commit();
-
       if (mounted) {
-        await _showResultDialog(title: 'Berhasil', message: 'Laporan diperbarui & Poin disinkronkan.', isSuccess: true);
-        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Laporan berhasil diperbarui!")));
+        Navigator.pop(context);
       }
-    } catch (e) {
-      if (mounted) _showResultDialog(title: 'Gagal', message: 'Error: $e');
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
+    } catch (e) { 
+      _showSnack("Gagal menyimpan: $e");
+    } finally { 
+      if (mounted) setState(() => _isSaving = false); 
     }
   }
+
+  void _showSnack(String msg) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(title: const Text('Edit Laporan', style: TextStyle(color: Colors.white)), backgroundColor: colorPrimary, iconTheme: const IconThemeData(color: Colors.white)),
-      body: _isLoadingMasters ? const Center(child: CircularProgressIndicator()) : SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Center( // Center agar rapi di Web
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 700), // Agar tidak terlalu lebar di Web
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildDropdown(
-                  label: 'SISWA',
-                  value: _selectedStudent,
-                  items: _allStudents,
-                  display: 'studentName',
-                  onChanged: (val) => setState(() => _selectedStudent = val),
+      backgroundColor: colorBackground,
+      appBar: AppBar(
+        title: const Text("Edit Laporan Pelanggaran", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+        backgroundColor: colorSurfaceContainerLowest,
+        foregroundColor: colorOnSurface,
+        elevation: 0,
+        centerTitle: false,
+      ),
+      body: _isLoadingMasters 
+        ? const Center(child: CircularProgressIndicator()) 
+        : SingleChildScrollView(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildSectionCard(
+                      title: "Informasi Personil",
+                      icon: Icons.person_outline_rounded,
+                      child: Column(
+                        children: [
+                          _buildDropdown("Pilih Siswa", _selectedStudent, _allStudents, 'studentName', (val) => setState(() => _selectedStudent = val)),
+                          const SizedBox(height: 16),
+                          // FIX GURU PELAPOR: Menggunakan fallback 'name' jika 'teacherName' tidak ada
+                          _buildTeacherDropdown("Guru Pelapor", _selectedTeacher, _allTeachers, (val) => setState(() => _selectedTeacher = val)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    _buildSectionCard(
+                      title: "Detail Pelanggaran",
+                      icon: Icons.gavel_rounded,
+                      child: Column(
+                        children: [
+                          _buildDropdown("Kategori", _selectedViolationCategory, _violationCategories, 'categoryName', (val) {
+                             if (val != null) {
+                               setState(() {
+                                 _selectedViolationCategory = val;
+                                 _fetchViolationsInternal(val);
+                                 _selectedViolation = null;
+                               });
+                             }
+                          }),
+                          const SizedBox(height: 16),
+                          DropdownButtonFormField<Map<String, dynamic>>(
+                            value: _selectedViolation,
+                            isExpanded: true,
+                            decoration: _inputDeco("Jenis Pelanggaran"),
+                            items: _specificViolations.map((v) => DropdownMenuItem(value: v, child: Text(v['description'], overflow: TextOverflow.ellipsis))).toList(),
+                            onChanged: (val) => setState(() => _selectedViolation = val),
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _tanggalController,
+                            readOnly: true,
+                            decoration: _inputDeco("Tanggal Kejadian").copyWith(suffixIcon: const Icon(Icons.calendar_today_rounded, size: 20)),
+                            onTap: () async {
+                              DateTime? picked = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime.now());
+                              if (picked != null) setState(() => _tanggalController.text = DateFormat('d MMMM yyyy', 'id_ID').format(picked));
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    _buildSectionCard(
+                      title: "Bukti Foto",
+                      icon: Icons.image_outlined,
+                      child: Column(
+                        children: [
+                          Container(
+                            height: 250,
+                            width: double.infinity,
+                            decoration: BoxDecoration(color: colorSurfaceContainerLow, borderRadius: BorderRadius.circular(12), border: Border.all(color: colorOutlineVariant)),
+                            child: _photoBase64 != null 
+                              ? ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.memory(base64Decode(_photoBase64!), fit: BoxFit.contain))
+                              : const Center(child: Text("Tidak ada foto bukti", style: TextStyle(color: colorOutline))),
+                          ),
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _pickImage,
+                              icon: const Icon(Icons.photo_library_rounded),
+                              label: const Text("Ganti Foto dari Galeri"),
+                              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                            ),
+                          )
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 40),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: _isSaving ? null : _updateReport,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: colorPrimary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        child: _isSaving 
+                          ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                          : const Text("SIMPAN PERUBAHAN DATA", style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1)),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 16),
-                _buildDropdown(
-                  label: 'GURU',
-                  value: _selectedTeacher,
-                  items: _allTeachers,
-                  display: 'name',
-                  onChanged: (val) => setState(() => _selectedTeacher = val),
-                ),
-                const SizedBox(height: 16),
-                _buildDropdown(
-                  label: 'KATEGORI',
-                  value: _selectedViolationCategory,
-                  items: _violationCategories,
-                  display: 'categoryName',
-                  onChanged: (val) {
-                    if (val != null) _fetchViolationsWithSetState(val);
-                  },
-                ),
-                const SizedBox(height: 16),
-                if (_selectedViolationCategory != null)
-                  DropdownButtonFormField<Map<String, dynamic>>(
-                    value: _selectedViolation,
-                    decoration: _inputDeco('JENIS PELANGGARAN'),
-                    isExpanded: true,
-                    items: _specificViolations.map((item) => DropdownMenuItem(value: item, child: Text(item['description'], overflow: TextOverflow.ellipsis))).toList(),
-                    onChanged: (val) => setState(() => _selectedViolation = val),
-                  ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _tanggalController,
-                  decoration: _inputDeco('Tanggal').copyWith(suffixIcon: const Icon(Icons.calendar_today)),
-                  readOnly: true,
-                  onTap: () async {
-                    DateTime? picked = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime(2100));
-                    if (picked != null) setState(() => _tanggalController.text = DateFormat('d MMMM yyyy', 'id_ID').format(picked));
-                  },
-                ),
-                const SizedBox(height: 24),
-                const Text("FOTO BUKTI", style: TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                Container(
-                  height: 300,
-                  decoration: BoxDecoration(border: Border.all(color: Colors.grey), borderRadius: BorderRadius.circular(8)),
-                  child: _selectedImageFile != null 
-                    ? (kIsWeb ? Image.network(_selectedImageFile!.path, fit: BoxFit.contain) : Image.file(File(_selectedImageFile!.path), fit: BoxFit.contain)) 
-                    : (_photoBase64 != null && _photoBase64!.isNotEmpty ? Image.memory(base64Decode(_photoBase64!), fit: BoxFit.contain) : const Center(child: Text("Tidak ada foto"))),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: () => _pickImage(ImageSource.gallery),
-                  icon: const Icon(Icons.upload_file),
-                  label: const Text("Ganti Foto (Galeri)"),
-                ),
-                const SizedBox(height: 32),
-                ElevatedButton(
-                  onPressed: _isSaving ? null : _updateReport,
-                  style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, padding: const EdgeInsets.symmetric(vertical: 20), foregroundColor: Colors.white),
-                  child: _isSaving ? const CircularProgressIndicator(color: Colors.white) : const Text("SIMPAN PERUBAHAN"),
-                ),
-              ],
+              ),
             ),
           ),
-        ),
+    );
+  }
+
+  Widget _buildSectionCard({required String title, required IconData icon, required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(color: colorSurfaceContainerLowest, borderRadius: BorderRadius.circular(16), border: Border.all(color: colorOutlineVariant.withValues(alpha: 0.5))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: colorPrimary),
+              const SizedBox(width: 12),
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: colorOnSurface)),
+            ],
+          ),
+          const SizedBox(height: 24),
+          child,
+        ],
       ),
     );
   }
 
-  Widget _buildDropdown({required String label, required DocumentSnapshot? value, required List<DocumentSnapshot> items, required String display, required ValueChanged<DocumentSnapshot?> onChanged}) {
+  // Dropdown standar untuk Siswa dan Kategori
+  Widget _buildDropdown(String label, DocumentSnapshot? value, List<DocumentSnapshot> items, String field, ValueChanged<DocumentSnapshot?> onChanged) {
     return DropdownButtonFormField<DocumentSnapshot>(
       value: value,
-      decoration: _inputDeco(label),
       isExpanded: true,
+      decoration: _inputDeco(label),
+      items: items.map((doc) => DropdownMenuItem(value: doc, child: Text((doc.data() as Map)[field] ?? '-'))).toList(),
+      onChanged: onChanged,
+    );
+  }
+
+  // Dropdown khusus Guru dengan pengecekan dua field (teacherName atau name)
+  Widget _buildTeacherDropdown(String label, DocumentSnapshot? value, List<DocumentSnapshot> items, ValueChanged<DocumentSnapshot?> onChanged) {
+    return DropdownButtonFormField<DocumentSnapshot>(
+      value: value,
+      isExpanded: true,
+      decoration: _inputDeco(label),
       items: items.map((doc) {
-        final data = doc.data() as Map<String, dynamic>;
-        return DropdownMenuItem(value: doc, child: Text(data[display] ?? '-'));
+        final d = doc.data() as Map;
+        return DropdownMenuItem(value: doc, child: Text(d['teacherName'] ?? d['name'] ?? '-'));
       }).toList(),
       onChanged: onChanged,
     );
   }
 
-  InputDecoration _inputDeco(String label) {
-    return InputDecoration(labelText: label, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)));
-  }
+  InputDecoration _inputDeco(String label) => InputDecoration(
+    labelText: label,
+    labelStyle: const TextStyle(fontSize: 14, color: colorOutline),
+    filled: true,
+    fillColor: colorSurfaceContainerLow.withValues(alpha: 0.5),
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+  );
 }

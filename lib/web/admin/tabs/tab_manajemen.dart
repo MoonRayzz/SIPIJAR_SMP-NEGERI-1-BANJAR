@@ -1,11 +1,11 @@
 // File: lib/web/admin/tabs/tab_manajemen.dart
 // ignore_for_file: deprecated_member_use
 
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:crypto/crypto.dart'; 
-import 'dart:convert'; 
-import 'package:sipijar/frontend/app_colors.dart';
+import 'package:sipijar/web/app_colors.dart';
 
 // Import Halaman CRUD
 import '../manajemen/manajemen_pelanggaran_page.dart';
@@ -16,7 +16,6 @@ import '../manajemen/manajemen_kenaikan_kelas_page.dart';
 import '../manajemen/manajemen_peraturan_page.dart';
 import '../manajemen/manajemen_ganti_pin_page.dart';
 
-// KITA BUAT CLASS PUBLIK AGAR BISA DIAKSES GLOBAL KEY-NYA
 class TabManajemen extends StatefulWidget {
   const TabManajemen({super.key});
 
@@ -24,186 +23,100 @@ class TabManajemen extends StatefulWidget {
   State<TabManajemen> createState() => TabManajemenState();
 }
 
-// HAPUS UNDERSCORE (_) AGAR BISA DIAKSES DARI DASHBOARD
 class TabManajemenState extends State<TabManajemen> {
-  
-  // State Status Kunci
   bool _isUnlocked = false;
 
-  // Fungsi Hash PIN
   String _hashPin(String pin) {
-    final bytes = utf8.encode(pin);
-    final digest = sha256.convert(bytes);
-    return digest.toString();
+    return sha256.convert(utf8.encode(pin)).toString();
   }
 
-  // --- FUNGSI PUBLIK: UNTUK MENGUNCI KEMBALI (DIPANGGIL DARI DASHBOARD) ---
   void lock() {
-    if (mounted) {
-      setState(() {
-        _isUnlocked = false;
-      });
-    }
+    if (mounted) setState(() => _isUnlocked = false);
   }
 
-  // Fungsi Buka Kunci (Sekali saja di awal)
   Future<void> _unlockTab() async {
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => _PinVerificationDialog(hashFunction: _hashPin),
     );
-
-    if (result == true) {
-      if (!mounted) return;
-      setState(() {
-        _isUnlocked = true; // BUKA AKSES
-      });
-    }
+    if (result == true && mounted) setState(() => _isUnlocked = true);
   }
 
-  // Fungsi Navigasi Langsung (Tanpa PIN lagi)
   void _navigateTo(Widget page) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => page),
-    );
+    Navigator.push(context, MaterialPageRoute(builder: (context) => page));
   }
 
   @override
   Widget build(BuildContext context) {
-    // JIKA TERKUNCI, TAMPILKAN LAYAR GEMBOK
-    if (!_isUnlocked) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(30),
-              decoration: BoxDecoration(
-                color: Colors.grey[200],
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.lock_outline_rounded, size: 80, color: Colors.grey),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              "Akses Manajemen Terkunci",
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.grey),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              "Masukkan PIN Admin untuk mengakses menu manajemen data.",
-              style: TextStyle(fontSize: 16, color: Colors.grey),
-            ),
-            const SizedBox(height: 32),
-            ElevatedButton.icon(
-              onPressed: _unlockTab,
-              icon: const Icon(Icons.lock_open, color: Colors.white),
-              label: const Text("Buka Kunci Admin"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: colorPrimary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
-                textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
+    if (!_isUnlocked) return _buildLockScreen();
 
-    // JIKA TERBUKA, TAMPILKAN MENU GRID (NORMAL)
     return SingleChildScrollView(
       padding: const EdgeInsets.all(32),
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 1000),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Pengaturan Master Data", style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: colorOnSurface)),
+                  SizedBox(height: 4),
+                  Text("Kelola entitas basis data SIPIJAR. Sesi aktif hingga Anda keluar.", style: TextStyle(fontSize: 14, color: colorOnSurfaceVariant)),
+                ],
+              ),
+              OutlinedButton.icon(
+                onPressed: lock, 
+                icon: const Icon(Icons.lock_outline, size: 18), 
+                label: const Text("Kunci Sesi"),
+                style: OutlinedButton.styleFrom(foregroundColor: colorError, side: const BorderSide(color: colorError, width: 1.5), padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16)),
+              )
+            ],
+          ),
+          const SizedBox(height: 40),
+
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: MediaQuery.of(context).size.width > 1200 ? 4 : (MediaQuery.of(context).size.width > 800 ? 3 : 2),
+            crossAxisSpacing: 24,
+            mainAxisSpacing: 24,
+            childAspectRatio: 1.3,
+            children: [
+              _buildMenuCard(icon: Icons.assignment_late_rounded, title: "Laporan Pelanggaran", desc: "Edit atau hapus rekaman fisik.", color: Colors.redAccent, onTap: () => _navigateTo(const ManajemenPelanggaranPage())),
+              _buildMenuCard(icon: Icons.rule_folder_rounded, title: "Buku Peraturan", desc: "Kelola poin dan jenis sanksi.", color: Colors.orange, onTap: () => _navigateTo(const ManajemenPeraturanPage())),
+              _buildMenuCard(icon: Icons.groups_rounded, title: "Database Siswa", desc: "Tambah, edit, atau hapus siswa.", color: colorPrimary, onTap: () => _navigateTo(const ManajemenSiswaPage())),
+              _buildMenuCard(icon: Icons.class_rounded, title: "Database Kelas", desc: "Struktur kelas & wali kelas.", color: Colors.teal, onTap: () => _navigateTo(const ManajemenKelasPage())),
+              _buildMenuCard(icon: Icons.supervisor_account_rounded, title: "Database Guru", desc: "Data tenaga pendidik.", color: Colors.purple, onTap: () => _navigateTo(const ManajemenGuruPage())),
+              _buildMenuCard(icon: Icons.move_up_rounded, title: "Mutasi & Kenaikan", desc: "Pindahkan siswa antar kelas.", color: Colors.green, onTap: () => _navigateTo(const ManajemenKenaikanKelasPage())),
+              _buildMenuCard(icon: Icons.admin_panel_settings_rounded, title: "Keamanan Sistem", desc: "Perbarui PIN manajemen.", color: colorSecondary, onTap: () => _navigateTo(const ManajemenGantiPinPage())),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMenuCard({required IconData icon, required String title, required String desc, required Color color, required VoidCallback onTap}) {
+    return Container(
+      decoration: BoxDecoration(color: colorSurfaceContainerLowest, borderRadius: BorderRadius.circular(16), border: Border.all(color: colorOutlineVariant.withOpacity(0.3)), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        hoverColor: color.withOpacity(0.05),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Pusat Kontrol Admin",
-                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Color(0xFF333333)),
-                      ),
-                      SizedBox(height: 8),
-                      Text(
-                        "Silakan kelola data master. Sesi aktif hingga Anda pindah tab.",
-                        style: TextStyle(fontSize: 16, color: Colors.green),
-                      ),
-                    ],
-                  ),
-                  // Tombol Kunci Manual (Opsional)
-                  OutlinedButton.icon(
-                    onPressed: lock, 
-                    icon: const Icon(Icons.lock), 
-                    label: const Text("Kunci"),
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
-                  )
-                ],
-              ),
-              const SizedBox(height: 40),
-
-              // GRID MENU (LANGSUNG NAVIGASI)
-              GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: MediaQuery.of(context).size.width > 800 ? 4 : 2,
-                crossAxisSpacing: 24,
-                mainAxisSpacing: 24,
-                childAspectRatio: 1.1,
-                children: [
-                  _buildMenuCard(
-                    icon: Icons.gavel_rounded,
-                    title: "Data Pelanggaran",
-                    color: Colors.redAccent,
-                    onTap: () => _navigateTo(const ManajemenPelanggaranPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.rule_folder_rounded,
-                    title: "Data Peraturan",
-                    color: Colors.orange,
-                    onTap: () => _navigateTo(const ManajemenPeraturanPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.school_rounded,
-                    title: "Master Siswa",
-                    color: Colors.blue,
-                    onTap: () => _navigateTo(const ManajemenSiswaPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.class_rounded,
-                    title: "Master Kelas",
-                    color: Colors.teal,
-                    onTap: () => _navigateTo(const ManajemenKelasPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.supervisor_account_rounded,
-                    title: "Data Guru",
-                    color: Colors.purple,
-                    onTap: () => _navigateTo(const ManajemenGuruPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.move_up_rounded,
-                    title: "Kenaikan Kelas",
-                    color: Colors.green,
-                    onTap: () => _navigateTo(const ManajemenKenaikanKelasPage()),
-                  ),
-                  _buildMenuCard(
-                    icon: Icons.lock_reset_rounded,
-                    title: "Ganti PIN",
-                    color: Colors.grey,
-                    onTap: () => _navigateTo(const ManajemenGantiPinPage()),
-                  ),
-                ],
-              ),
+              Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 28, color: color)),
+              const Spacer(),
+              Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: colorOnSurface)),
+              const SizedBox(height: 4),
+              Text(desc, style: const TextStyle(fontSize: 12, color: colorOutline)),
             ],
           ),
         ),
@@ -211,52 +124,32 @@ class TabManajemenState extends State<TabManajemen> {
     );
   }
 
-  Widget _buildMenuCard({
-    required IconData icon,
-    required String title,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return Card(
-      elevation: 4,
-      shadowColor: color.withOpacity(0.3),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        hoverColor: color.withOpacity(0.05),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, size: 48, color: color),
-              ),
-              const SizedBox(height: 20),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black87),
-              ),
-            ],
+  Widget _buildLockScreen() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(padding: const EdgeInsets.all(30), decoration: BoxDecoration(color: colorSurfaceContainerLow, shape: BoxShape.circle), child: const Icon(Icons.settings_suggest_rounded, size: 80, color: colorOutline)),
+          const SizedBox(height: 24),
+          const Text("Akses Manajemen Terkunci", style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: colorOnSurface)),
+          const SizedBox(height: 8),
+          const Text("Masukkan PIN Administrator untuk mengubah konfigurasi database.", style: TextStyle(fontSize: 14, color: colorOnSurfaceVariant)),
+          const SizedBox(height: 32),
+          ElevatedButton.icon(
+            onPressed: _unlockTab,
+            icon: const Icon(Icons.lock_open, color: Colors.white),
+            label: const Text("Buka Kunci"),
+            style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30))),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
-// --- DIALOG PIN (TIDAK BERUBAH) ---
 class _PinVerificationDialog extends StatefulWidget {
   final String Function(String) hashFunction;
   const _PinVerificationDialog({required this.hashFunction});
-
   @override
   State<_PinVerificationDialog> createState() => _PinVerificationDialogState();
 }
@@ -268,15 +161,11 @@ class _PinVerificationDialogState extends State<_PinVerificationDialog> {
 
   Future<void> _checkPin() async {
     setState(() { _isChecking = true; _errorMsg = null; });
-    final inputPin = _pinController.text.trim();
-
     try {
       final doc = await FirebaseFirestore.instance.collection('app_config').doc('settings').get();
-      if (!doc.exists) throw "Konfigurasi PIN belum diatur.";
       final correctHash = doc.data()?['managementPinHash'];
-      if (correctHash == null) throw "PIN belum diset di server.";
-
-      if (widget.hashFunction(inputPin) == correctHash) {
+      if (correctHash == null) throw "PIN belum diset.";
+      if (widget.hashFunction(_pinController.text.trim()) == correctHash) {
         if (mounted) Navigator.pop(context, true);
       } else {
         setState(() => _errorMsg = "PIN Salah!");
@@ -292,11 +181,11 @@ class _PinVerificationDialogState extends State<_PinVerificationDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: const Row(children: [Icon(Icons.lock, color: colorPrimary), SizedBox(width: 10), Text("Keamanan Admin")]),
+      title: const Row(children: [Icon(Icons.shield, color: colorPrimary), SizedBox(width: 10), Text("Otorisasi Database")]),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text("Masukkan PIN 6 Digit untuk membuka akses."),
+          const Text("Kredensial diperlukan untuk akses master data."),
           const SizedBox(height: 16),
           TextField(
             controller: _pinController,
@@ -305,12 +194,7 @@ class _PinVerificationDialogState extends State<_PinVerificationDialog> {
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 24, letterSpacing: 8, fontWeight: FontWeight.bold),
             keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              hintText: "••••••",
-              counterText: "",
-              errorText: _errorMsg,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            ),
+            decoration: InputDecoration(hintText: "••••••", counterText: "", errorText: _errorMsg, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
             onSubmitted: (_) => _checkPin(),
             autofocus: true,
           ),
@@ -318,11 +202,7 @@ class _PinVerificationDialogState extends State<_PinVerificationDialog> {
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("Batal")),
-        ElevatedButton(
-          onPressed: _isChecking ? null : _checkPin,
-          style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, foregroundColor: Colors.white),
-          child: _isChecking ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text("Buka"),
-        ),
+        ElevatedButton(onPressed: _isChecking ? null : _checkPin, style: ElevatedButton.styleFrom(backgroundColor: colorPrimary, foregroundColor: Colors.white), child: _isChecking ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)) : const Text("Konfirmasi")),
       ],
     );
   }

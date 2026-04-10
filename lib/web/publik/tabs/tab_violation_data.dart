@@ -1,17 +1,15 @@
 // File: lib/web/publik/tabs/tab_violation_data.dart
-// VERSI 3.1 (CUSTOM LOADER + UI UPGRADE)
-// Fitur:
-// 1. Loading menggunakan GlobalLoader (Lottie Overlay).
-// 2. Tampilan Card dipercantik dengan indikator warna tingkat pelanggaran.
-// 3. Logika Filter & Pagination TETAP 100% SAMA.
+// VERSI 4.0 (OFFLINE-FIRST + SKELETON LOADER)
+// Fitur: Realtime background sync, memuat cache instan, dan animasi Skeleton.
 
-// ignore_for_file: unnecessary_to_list_in_spreads, avoid_print
+// ignore_for_file: unnecessary_to_list_in_spreads, avoid_print, deprecated_member_use
 
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:sipijar/frontend/app_colors.dart';
-import 'package:sipijar/web/utils/global_loader.dart';
+import 'package:sipijar/web/utils/skeleton_loader.dart'; // IMPORT SKELETON LOADER
 import '../../utils/custom_pagination.dart'; 
 
 class TabViolationData extends StatefulWidget {
@@ -37,10 +35,18 @@ class _TabViolationDataState extends State<TabViolationData> {
   int _currentPage = 1;
   int _itemsPerPage = 10;
 
+  StreamSubscription? _reportsSub;
+
   @override
   void initState() {
     super.initState();
-    _loadAllData();
+    _startRealtimeSync();
+  }
+
+  @override
+  void dispose() {
+    _reportsSub?.cancel();
+    super.dispose();
   }
 
   @override
@@ -52,34 +58,21 @@ class _TabViolationDataState extends State<TabViolationData> {
     }
   }
 
-  // --- 1. FETCH ALL DATA DENGAN CUSTOM LOADER ---
-  Future<void> _loadAllData() async {
-    // Tampilkan Animasi Lottie
-    GlobalLoader.show();
-    
-    // Sembunyikan UI lama agar bersih
-    if (mounted) setState(() => _isLoading = true);
-
-    try {
-      final snapshot = await _firestore
-          .collection('violation_reports')
-          .orderBy('violationDate', descending: true)
-          .get();
-
+  // --- 1. INSTANT FETCH DENGAN STREAM CACHE ---
+  void _startRealtimeSync() {
+    _reportsSub = _firestore
+        .collection('violation_reports')
+        .orderBy('violationDate', descending: true)
+        .snapshots(includeMetadataChanges: true)
+        .listen((snapshot) {
       if (mounted) {
         setState(() {
           _allReports = snapshot.docs;
-          _applyFilter(); // Filter awal
-          _isLoading = false;
+          _applyFilter(); // Terapkan ulang filter jika ada data baru
+          _isLoading = false; // Langsung false saat data (bahkan cache) pertama kali terbaca
         });
       }
-    } catch (e) {
-      print("Error fetching publik: $e");
-      if (mounted) setState(() => _isLoading = false);
-    } finally {
-      // Sembunyikan Animasi Lottie
-      GlobalLoader.hide();
-    }
+    });
   }
 
   // --- 2. FILTER CLIENT SIDE (LOGIKA TETAP) ---
@@ -100,13 +93,17 @@ class _TabViolationDataState extends State<TabViolationData> {
                  sDesc.contains(keyword);
         }).toList();
       }
-      _currentPage = 1; 
       _updatePagination();
     });
   }
 
   // --- 3. PAGINATE (LOGIKA TETAP) ---
   void _updatePagination() {
+    // Keamanan jika filter membuat data jadi sedikit
+    int maxPages = (_filteredReports.length / _itemsPerPage).ceil();
+    if (_currentPage > maxPages && maxPages > 0) _currentPage = maxPages;
+    if (_currentPage < 1) _currentPage = 1;
+
     final int startIndex = (_currentPage - 1) * _itemsPerPage;
     final int endIndex = (startIndex + _itemsPerPage).clamp(0, _filteredReports.length);
     
@@ -121,9 +118,13 @@ class _TabViolationDataState extends State<TabViolationData> {
   Widget build(BuildContext context) {
     bool isMobile = MediaQuery.of(context).size.width < 600;
 
-    // Jika loading, kembalikan widget kosong (Loader ditangani GlobalLoader)
+    // JIKA LOADING, TAMPILKAN SKELETON
     if (_isLoading) {
-      return const SizedBox.shrink();
+      return Column(
+        children: [
+          Expanded(child: _buildSkeletonList()),
+        ],
+      );
     }
 
     if (_filteredReports.isEmpty) {
@@ -184,25 +185,21 @@ class _TabViolationDataState extends State<TabViolationData> {
                     final dayName = DateFormat('EEE', 'id_ID').format(date);
                     final int points = (data['violationPoints'] as num?)?.toInt() ?? 0;
 
-                    // Logika Warna Indikator (UI Upgrade)
-                    Color indicatorColor = Colors.green; // Ringan
-                    if (points >= 10) indicatorColor = Colors.orange; // Sedang
-                    if (points >= 25) indicatorColor = colorError; // Berat
+                    Color indicatorColor = Colors.green; 
+                    if (points >= 10) indicatorColor = Colors.orange; 
+                    if (points >= 25) indicatorColor = colorError; 
 
                     return Card(
-                      elevation: 2, // Sedikit lebih menonjol
+                      elevation: 2, 
                       margin: const EdgeInsets.only(bottom: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      clipBehavior: Clip.antiAlias, // Agar indikator warna tidak bocor
-                      child: IntrinsicHeight( // Agar tinggi garis mengikuti konten
+                      clipBehavior: Clip.antiAlias, 
+                      child: IntrinsicHeight( 
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             // 1. INDIKATOR WARNA (STRIP KIRI)
-                            Container(
-                              width: 6,
-                              color: indicatorColor,
-                            ),
+                            Container(width: 6, color: indicatorColor),
 
                             // 2. KONTEN KARTU
                             Expanded(
@@ -249,7 +246,7 @@ class _TabViolationDataState extends State<TabViolationData> {
                                               Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                                 decoration: BoxDecoration(
-                                                  color: colorPrimary.withOpacity(0.1), 
+                                                  color: colorPrimary.withValues(alpha: 0.1), 
                                                   borderRadius: BorderRadius.circular(6)
                                                 ),
                                                 child: Text("Kelas ${data['className']}", style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: colorPrimary)),
@@ -273,9 +270,9 @@ class _TabViolationDataState extends State<TabViolationData> {
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                           decoration: BoxDecoration(
-                                            color: indicatorColor.withOpacity(0.1),
+                                            color: indicatorColor.withValues(alpha: 0.1),
                                             borderRadius: BorderRadius.circular(20),
-                                            border: Border.all(color: indicatorColor.withOpacity(0.3)),
+                                            border: Border.all(color: indicatorColor.withValues(alpha: 0.3)),
                                           ),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
@@ -328,6 +325,47 @@ class _TabViolationDataState extends State<TabViolationData> {
             },
           ),
       ],
+    );
+  }
+
+  // --- WIDGET SKELETON LIST ---
+  Widget _buildSkeletonList() {
+    return ListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: 5, // Tampilkan 5 skeleton baris
+      itemBuilder: (context, index) {
+        return Card(
+          elevation: 2,
+          margin: const EdgeInsets.only(bottom: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SkeletonUI(width: 6, height: 60, borderRadius: BorderRadius.all(Radius.circular(4))),
+                const SizedBox(width: 12),
+                const SkeletonUI(width: 60, height: 60, borderRadius: BorderRadius.all(Radius.circular(8))),
+                const SizedBox(width: 16),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonUI(width: 150, height: 18),
+                      SizedBox(height: 8),
+                      SkeletonUI(width: 80, height: 14),
+                      SizedBox(height: 8),
+                      SkeletonUI(width: double.infinity, height: 12),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const SkeletonUI(width: 50, height: 24, borderRadius: BorderRadius.all(Radius.circular(12))),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
