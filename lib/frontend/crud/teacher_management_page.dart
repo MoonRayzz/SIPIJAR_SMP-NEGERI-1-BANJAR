@@ -1,6 +1,8 @@
 // File: lib/frontend/crud/teacher_management_page.dart
 // VERSI 2.1 (REFACTOR) - Mengganti SnackBar dengan AlertDialog (Pop-up)
 
+// ignore_for_file: use_build_context_synchronously
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:sipijar/frontend/app_colors.dart'; // Pastikan path benar

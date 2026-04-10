@@ -2,6 +2,8 @@
 // Halaman BARU untuk memindahkan siswa antar kelas (Promosi/Naik Kelas)
 // VERSI 1.2: Mengganti SnackBar dengan AlertDialog (Pop-up)
 
+// ignore_for_file: avoid_print, deprecated_member_use
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:sipijar/frontend/app_colors.dart'; // Pastikan path benar

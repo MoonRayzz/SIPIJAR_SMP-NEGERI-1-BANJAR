@@ -1,18 +1,10 @@
 // File: lib/frontend/form_pelanggaran.dart
-// VERSI 9.1 (PERBAIKAN WAKTU 00:00)
-// 1. (V9.0) Menggunakan transaksi untuk sinkronisasi poin.
-// 2. (V9.1) Memperbaiki logika di `_submitReport` untuk mengatasi
-//    masalah jam 00:00.
-// 3. (V9.1) `reportDate` (dari picker) sekarang dinamai `pickedDate` dan
-//    hanya digunakan untuk rentang pengecekan duplikat (startOfDay/endOfDay).
-// 4. (V9.1) Membuat variabel `submissionTime` (DateTime.now()) untuk
-//    mendapatkan jam & menit saat ini.
-// 5. (V9.1) Membuat `combinedDateTime` yang menggabungkan TANGGAL dari
-//    picker dengan WAKTU dari `submissionTime`.
-// 6. (V9.1) Menyimpan `combinedDateTime` ke Firestore, sehingga
-//    jam dan menit yang tersimpan adalah waktu submit, bukan 00:00.
+// VERSI 10.0 (OPTIMASI SPLIT BASE64 & MEMORY)
+// 1. Memisahkan penyimpanan foto ke koleksi 'violation_photos' agar list laporan ringan.
+// 2. Menambahkan dispose() untuk mencegah kebocoran memori.
+// 3. Tetap mempertahankan fitur transaksi, fix jam 00:00, dan WA dari Versi 9.1.
 
-// ignore_for_file: unnecessary_cast
+// ignore_for_file: unnecessary_cast, prefer_iterable_wheretype, unnecessary_string_escapes, deprecated_member_use, use_build_context_synchronously
 
 import 'dart:convert';
 import 'dart:io';
@@ -58,6 +50,13 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
     _fetchInitialData();
     _tanggalController.text =
         DateFormat('d MMMM yyyy', 'id_ID').format(DateTime.now());
+  }
+
+  // --- PERBAIKAN MEMORY: Dispose Controller ---
+  @override
+  void dispose() {
+    _tanggalController.dispose();
+    super.dispose();
   }
 
   // --- FUNGSI HELPER POP-UP ---
@@ -234,7 +233,7 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
     }
   }
 
-  // --- PERBAIKAN WAKTU 00:00 DI FUNGSI INI (V9.1) ---
+  // --- BAGIAN UTAMA YANG DIOPTIMASI (SPLIT PHOTO) ---
   Future<void> _submitReport() async {
     if (_selectedStudent == null ||
         _selectedViolation == null ||
@@ -251,35 +250,25 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
     if (mounted) setState(() => _isLoading = true);
 
     try {
-      // --- PERBAIKAN LOGIKA WAKTU DIMULAI DI SINI ---
-      
-      // 1. Dapatkan TANGGAL (saja) dari picker (ini waktunya 00:00)
+      // 1. Logika Waktu (Fix 00:00)
       DateTime pickedDate =
           DateFormat('d MMMM yyyy', 'id_ID').parse(_tanggalController.text);
-      
-      // 2. Dapatkan WAKTU (jam, menit, detik) saat ini
       DateTime submissionTime = DateTime.now();
-
-      // 3. GABUNGKAN: Ambil TANGGAL dari picker, WAKTU dari submissionTime
       DateTime combinedDateTime = DateTime(
         pickedDate.year,
         pickedDate.month,
         pickedDate.day,
-        submissionTime.hour,   // <-- Jam saat ini
-        submissionTime.minute, // <-- Menit saat ini
-        submissionTime.second, // <-- Detik saat ini
+        submissionTime.hour, 
+        submissionTime.minute, 
+        submissionTime.second,
       );
 
-      // 4. Tentukan rentang hari (mulai 00:00 s/d 23:59)
-      //    PENTING: Gunakan 'pickedDate' untuk ini (bukan combinedDateTime)
-      //    agar pengecekan duplikat tetap berdasarkan HARI, bukan jam.
       Timestamp startOfDay = Timestamp.fromDate(
           DateTime(pickedDate.year, pickedDate.month, pickedDate.day, 0, 0, 0));
       Timestamp endOfDay = Timestamp.fromDate(DateTime(
           pickedDate.year, pickedDate.month, pickedDate.day, 23, 59, 59));
-      
-      // --- AKHIR PERBAIKAN LOGIKA WAKTU ---
 
+      // 2. Cek Duplikat
       var duplicateCheck = await _firestore
           .collection('violation_reports')
           .where('studentRef', isEqualTo: _selectedStudent!.reference)
@@ -299,21 +288,23 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
         return;
       }
 
+      // 3. Kompresi Gambar (Tetap dijalankan)
       String? imageBase64;
       if (_selectedImage != null) {
         final filePath = _selectedImage!.absolute.path;
+        // Kualitas diturunkan sedikit ke 60 untuk performa
         final compressedBytes =
-            await FlutterImageCompress.compressWithFile(filePath, quality: 70);
+            await FlutterImageCompress.compressWithFile(filePath, quality: 60);
         if (compressedBytes != null) {
           imageBase64 = base64Encode(compressedBytes);
         }
       }
 
+      // 4. Persiapan Data Laporan
       final studentData = _selectedStudent!.data() as Map<String, dynamic>;
       final classData = _selectedClass!.data() as Map<String, dynamic>;
       final teacherData = _selectedTeacher!.data() as Map<String, dynamic>;
       final String studentNameOriginal = studentData['studentName'] ?? '';
-      
       final int pointsToAdd = (_selectedViolation!['points'] as num).toInt();
 
       final reportData = {
@@ -327,21 +318,24 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
         'violationCategory': _selectedViolationCategory!['categoryName'],
         'violationDescription': _selectedViolation!['description'],
         'violationPoints': pointsToAdd,
-        
-        // --- PERBAIKAN: Simpan Waktu yang Sudah Digabung ---
         'violationDate': Timestamp.fromDate(combinedDateTime),
-        // --- AKHIR PERBAIKAN ---
-
-        'photoBase64': imageBase64,
+        
+        // --- OPTIMASI: JANGAN simpan base64 di sini! ---
+        'photoBase64': null, 
+        // Tambahkan flag agar kita tahu laporan ini punya foto atau tidak
+        'hasPhoto': imageBase64 != null, 
+        
         'status': 'Dilaporkan',
       };
 
-      // (V9.0) Gunakan Transaksi
+      // 5. Eksekusi Transaksi (Simpan Laporan, Update Poin, Simpan Foto Terpisah)
       final int? newTotalPoints = await _firestore.runTransaction<int?>((transaction) async {
         
         final DocumentReference studentRef = _selectedStudent!.reference;
+        // Buat referensi dokumen baru
         final DocumentReference newReportRef = _firestore.collection('violation_reports').doc();
 
+        // Ambil data siswa terbaru untuk update poin
         final DocumentSnapshot studentSnap = await transaction.get(studentRef);
         if (!studentSnap.exists) {
           throw Exception("Dokumen siswa tidak ditemukan!");
@@ -350,18 +344,30 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
         final int currentPoints = (studentSnap.data() as Map<String, dynamic>?)?['totalViolationPoints'] ?? 0;
         final int newPoints = currentPoints + pointsToAdd;
 
+        // A. Simpan Laporan Utama (Ringan, tanpa foto)
         transaction.set(newReportRef, reportData);
+
+        // B. Simpan Foto di Koleksi Terpisah (Jika ada)
+        if (imageBase64 != null) {
+          // Gunakan ID yang sama dengan ID Laporan agar mudah berelasi
+          final DocumentReference photoRef = _firestore.collection('violation_photos').doc(newReportRef.id);
+          transaction.set(photoRef, {
+            'photoBase64': imageBase64,
+            'uploadedAt': FieldValue.serverTimestamp(),
+          });
+        }
+
+        // C. Update Poin Siswa
         transaction.update(studentRef, {'totalViolationPoints': newPoints});
         
         return newPoints;
-
       });
 
       if (newTotalPoints == null) {
          throw Exception("Transaksi gagal mengembalikan total poin baru.");
       }
       
-      // (V9.0) Logika Notifikasi WA
+      // 6. Notifikasi WA (Tidak Berubah)
       String? homeroomTeacherPhone = classData['homeroomTeacherPhone']?.toString();
       if (homeroomTeacherPhone != null && homeroomTeacherPhone.startsWith('0')) {
         homeroomTeacherPhone = '62${homeroomTeacherPhone.substring(1)}';
@@ -369,7 +375,7 @@ class _FormPelanggaranState extends State<FormPelanggaran> {
 
       if (homeroomTeacherPhone != null && homeroomTeacherPhone.isNotEmpty) {
         
-        int totalPoints = newTotalPoints; // Ambil poin dari hasil transaksi
+        int totalPoints = newTotalPoints; 
 
         String header = "Laporan Pelanggaran SIPIJAR";
         String closingMessage = "\nTotal poin siswa saat ini adalah *$totalPoints*.";
@@ -400,9 +406,9 @@ Dilaporkan oleh: ${teacherData['name']}
       } else {
         if (mounted) {
            _showResultDialog(
-              title: 'Berhasil',
-              message: 'Laporan berhasil dikirim!\n(Notifikasi WA tidak terkirim: No. HP Wali Kelas tidak ditemukan).',
-              isSuccess: true,
+             title: 'Berhasil',
+             message: 'Laporan berhasil dikirim!\n(Notifikasi WA tidak terkirim: No. HP Wali Kelas tidak ditemukan).',
+             isSuccess: true,
            );
         }
       }
@@ -438,6 +444,7 @@ Dilaporkan oleh: ${teacherData['name']}
       }
     }
   }
+  // --- AKHIR BAGIAN OPTIMASI ---
 
   Future<void> _sendWhatsAppNotification(String message, String phone) async {
     final url =

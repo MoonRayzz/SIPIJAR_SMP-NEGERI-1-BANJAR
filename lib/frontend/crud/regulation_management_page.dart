@@ -8,6 +8,8 @@
 //    fungsi `_deleteRule` sebelum operasi penghapusan dijalankan,
 //    sesuai permintaan.
 
+// ignore_for_file: sort_child_properties_last
+
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:excel/excel.dart';

@@ -1,6 +1,8 @@
 // File: lib/frontend/crud/settings/change_pin_page.dart
 // Halaman BARU untuk mengganti PIN Manajemen
 
+// ignore_for_file: deprecated_member_use, use_build_context_synchronously, avoid_print
+
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:pinput/pinput.dart';

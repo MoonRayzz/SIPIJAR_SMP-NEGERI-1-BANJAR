@@ -5,6 +5,8 @@
 //    dari AppBar. Tombol-tombol ini adalah fungsi admin sekali pakai
 //    dan tidak diperlukan lagi di UI harian.
 
+// ignore_for_file: prefer_final_fields, avoid_print, deprecated_member_use, use_build_context_synchronously
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:sipijar/frontend/app_colors.dart'; // Pastikan path ini benar

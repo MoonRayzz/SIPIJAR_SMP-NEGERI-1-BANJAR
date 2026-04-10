@@ -1,17 +1,18 @@
 // File: lib/frontend/dashboard_page.dart
-// VERSI 2.1 (FITUR ANALISIS TOP PELANGGARAN)
-// 1. (V2.0) Optimasi 'Top Siswa' sudah diterapkan.
-// 2. (V2.1) Menambahkan state baru: `_topViolations`.
-// 3. (V2.1) Di `_loadDashboardData`, 'menumpang' pada kueri `allReportsSnapshot.get()`
-//    (yang masih dipakai untuk 'Top Kelas') untuk menambahkan logika
-//    agregasi (perhitungan) 'Top 5 Pelanggaran'.
-// 4. (V2.1) Menambahkan widget baru di `build()` untuk menampilkan
-//    hasil `_topViolations`.
+// VERSI 10.0 (CHART MINGGUAN DALAM PERIODE BULANAN)
+// 1. Data diambil: 1 Bulan Penuh (Misal: 1 Feb - 29 Feb).
+// 2. Chart: Dikelompokkan per Minggu (M1, M2, M3, M4, M5).
+// 3. Top List: Akumulasi total bulan ini.
+// 4. Cache & Auto Reset tetap aktif.
 
+// ignore_for_file: avoid_print, use_build_context_synchronously
+
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sipijar/frontend/contens/violation_chart.dart';
 import 'app_colors.dart';
 
@@ -24,178 +25,191 @@ class DashboardPage extends StatefulWidget {
 class _DashboardPageState extends State<DashboardPage> {
   bool _isLoading = true;
 
+  // Data Dashboard
+  int _violationsThisMonth = 0;
   List<FlSpot> _chartSpots = [];
   List<String> _chartBottomTitles = [];
-  double _chartMaxY = 30;
-  int _violationsThisMonth = 0;
+  double _chartMaxY = 10;
+  
+  // Top Data
   Map<String, int> _topStudents = {};
   Map<String, int> _topClasses = {};
-  Map<String, int> _topViolations = {}; // <-- 1. STATE BARU
+  Map<String, int> _topViolations = {};
 
   @override
   void initState() {
     super.initState();
-    _loadDashboardData();
+    _initDashboardStrategy();
   }
 
-  Future<void> _loadDashboardData() async {
-    setState(() => _isLoading = true);
+  Future<void> _initDashboardStrategy() async {
+    bool loaded = await _loadFromCache();
+    if (loaded && mounted) {
+      setState(() => _isLoading = false);
+    }
+    await _fetchMonthlyDataFromServer();
+  }
 
+  String _getCurrentMonthId() {
+    final now = DateTime.now();
+    return "${now.year}-${now.month}";
+  }
+
+  // --- LOAD CACHE ---
+  Future<bool> _loadFromCache() async {
     try {
-      // 1. AMBIL TOP SISWA (KUERI BARU YANG SANGAT RINGAN)
-      final topStudentsSnap = await FirebaseFirestore.instance
-          .collection('students')
-          .orderBy('totalViolationPoints', descending: true)
-          .limit(3)
-          .get();
+      final prefs = await SharedPreferences.getInstance();
+      final String? cachedMonthId = prefs.getString('dashboard_month_id');
+      final String currentMonthId = _getCurrentMonthId();
 
-      Map<String, int> topStudentsData = {};
-      for (var doc in topStudentsSnap.docs) {
-        final data = doc.data();
-        final points = (data['totalViolationPoints'] as num?)?.toInt() ?? 0;
-        if (points > 0) {
-          topStudentsData[data['studentName'] ?? 'Nama?'] = points;
-        }
+      if (cachedMonthId != currentMonthId) {
+        await prefs.clear(); // Reset jika ganti bulan
+        return false;
       }
+
+      final String? dataString = prefs.getString('dashboard_json');
+      if (dataString == null) return false;
+
+      final Map<String, dynamic> data = jsonDecode(dataString);
+
       if (mounted) {
         setState(() {
-          _topStudents = topStudentsData;
+          _violationsThisMonth = data['total'] ?? 0;
+          _chartMaxY = (data['maxY'] as num).toDouble();
+          
+          List<dynamic> spots = data['chart_spots'] ?? [];
+          _chartSpots = spots.map((e) => FlSpot(e['x'], e['y'])).toList();
+          _chartBottomTitles = List<String>.from(data['chart_titles'] ?? []);
+
+          _topStudents = Map<String, int>.from(data['topStudents'] ?? {});
+          _topClasses = Map<String, int>.from(data['topClasses'] ?? {});
+          _topViolations = Map<String, int>.from(data['topViolations'] ?? {});
         });
       }
-
-      // 2. AMBIL DATA CHART (6 BULAN) - (Tidak Berubah)
-      final now = DateTime.now();
-      final sixMonthsAgo = DateTime(now.year, now.month - 5, 1);
-      var chartSnapshot = await FirebaseFirestore.instance
-          .collection('violation_reports')
-          .where('violationDate', isGreaterThanOrEqualTo: sixMonthsAgo)
-          .get();
-
-      if (!mounted) return;
-
-      Map<String, double> monthlyCounts = {};
-      List<String> monthLabels = [];
-      double maxCount = 0;
-
-      for (int i = 5; i >= 0; i--) {
-        final month = DateTime(now.year, now.month - i, 1);
-        final monthKey = DateFormat('yyyy-MM').format(month);
-        monthlyCounts[monthKey] = 0;
-        monthLabels.add(DateFormat('MMM').format(month));
-      }
-
-      if (chartSnapshot.docs.isNotEmpty) {
-        for (var doc in chartSnapshot.docs) {
-          final date = (doc['violationDate'] as Timestamp).toDate();
-          final monthKey = DateFormat('yyyy-MM').format(date);
-          if (monthlyCounts.containsKey(monthKey)) {
-            monthlyCounts[monthKey] = monthlyCounts[monthKey]! + 1;
-            if (monthlyCounts[monthKey]! > maxCount) {
-              maxCount = monthlyCounts[monthKey]!;
-            }
-          }
-        }
-      }
-
-      List<FlSpot> spots = [];
-      int i = 0;
-      monthlyCounts.forEach((key, value) {
-        spots.add(FlSpot(i.toDouble(), value));
-        i++;
-      });
-
-      // 3. AMBIL DATA TOP KELAS, TOP PELANGGARAN, & BULAN INI (Masih Berat)
-      Map<String, int> classCases = {};
-      Map<String, int> violationCounts = {}; // <-- 2. Variabel perhitungan BARU
-      int violationsThisMonthCount = 0;
-      final startOfMonth = DateTime(now.year, now.month, 1);
-
-      // Kueri ini masih diperlukan untuk Top Kelas & Pelanggaran Bulan Ini
-      var allReportsSnapshot =
-          await FirebaseFirestore.instance.collection('violation_reports').get();
-
-      for (var doc in allReportsSnapshot.docs) {
-        // ignore: unnecessary_cast
-        final data = doc.data() as Map<String, dynamic>;
-
-        // Logika Top Kelas (Sudah ada)
-        final className = data['className'] as String;
-        classCases[className] = (classCases[className] ?? 0) + 1;
-
-        // Logika Bulan Ini (Sudah ada)
-        if ((data['violationDate'] as Timestamp).toDate().isAfter(startOfMonth)) {
-          violationsThisMonthCount++;
-        }
-
-        // --- 3. LOGIKA BARU UNTUK TOP PELANGGARAN ---
-        final description = data['violationDescription'] as String?;
-        if (description != null) {
-          violationCounts[description] =
-              (violationCounts[description] ?? 0) + 1;
-        }
-        // --- AKHIR LOGIKA BARU ---
-      }
-
-      // Proses Top Kelas (Sudah ada)
-      var sortedClasses = classCases.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      _topClasses = Map.fromEntries(sortedClasses.take(3));
-
-      // --- 3. LOGIKA BARU UNTUK SORTING TOP PELANGGARAN ---
-      var sortedViolations = violationCounts.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      _topViolations = Map.fromEntries(sortedViolations.take(5)); // Ambil Top 5
-      // --- AKHIR LOGIKA BARU ---
-
-      // 4. SET STATE AKHIR
-      if (mounted) {
-        setState(() {
-          _chartSpots = spots;
-          _chartBottomTitles = monthLabels;
-          _chartMaxY = (maxCount == 0) ? 30 : (maxCount / 5).ceil() * 5.0 + 5;
-          _violationsThisMonth = violationsThisMonthCount;
-          _topClasses = _topClasses;
-          _topViolations = _topViolations; // <-- 4. Set state BARU
-          _isLoading = false;
-        });
-      }
+      return true;
     } catch (e) {
-      print("Error loading dashboard data: $e");
-      if (mounted) {
-        setState(() => _isLoading = false);
-        _showErrorDialog("Gagal Memuat Data", "Terjadi error: $e");
-      }
+      return false;
     }
   }
 
-  // Helper untuk menampilkan error
-  Future<void> _showErrorDialog(String title, String message) async {
-    if (!mounted) return;
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            const Icon(Icons.error_outline_rounded, color: colorError),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(title,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 18)),
-            ),
-          ],
-        ),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
+  // --- SAVE CACHE ---
+  Future<void> _saveToCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      List<Map<String, double>> spotsMap = _chartSpots.map((e) => {'x': e.x, 'y': e.y}).toList();
+
+      final Map<String, dynamic> cacheData = {
+        'total': _violationsThisMonth,
+        'maxY': _chartMaxY,
+        'chart_spots': spotsMap,
+        'chart_titles': _chartBottomTitles,
+        'topStudents': _topStudents,
+        'topClasses': _topClasses,
+        'topViolations': _topViolations,
+      };
+
+      await prefs.setString('dashboard_month_id', _getCurrentMonthId());
+      await prefs.setString('dashboard_json', jsonEncode(cacheData));
+    } catch (_) {}
   }
 
+  // --- LOGIKA UTAMA: FETCH DATA BULANAN & GROUPING MINGGUAN ---
+  Future<void> _fetchMonthlyDataFromServer() async {
+    if (_violationsThisMonth == 0 && mounted) setState(() => _isLoading = true);
+
+    try {
+      final now = DateTime.now();
+      final DateTime startOfMonth = DateTime(now.year, now.month, 1);
+      final DateTime nextMonth = DateTime(now.year, now.month + 1, 1);
+
+      // 1. Ambil Data Bulan Ini
+      final monthlySnap = await FirebaseFirestore.instance
+          .collection('violation_reports')
+          .where('violationDate', isGreaterThanOrEqualTo: Timestamp.fromDate(startOfMonth))
+          .where('violationDate', isLessThan: Timestamp.fromDate(nextMonth))
+          .orderBy('violationDate', descending: false)
+          .get();
+
+      // Variabel Agregasi
+      Map<String, int> studentPoints = {}; 
+      Map<String, int> classCounts = {};   
+      Map<String, int> violationCounts = {}; 
+      
+      // CHART MINGGUAN (Minggu 1, 2, 3, 4, 5)
+      // Index 0 = Minggu 1 (Tgl 1-7)
+      // Index 1 = Minggu 2 (Tgl 8-14) ... dst
+      Map<int, double> weeklyChart = {0:0, 1:0, 2:0, 3:0, 4:0}; 
+      int totalCount = 0;
+      double maxY = 0;
+
+      for (var doc in monthlySnap.docs) {
+        final data = doc.data();
+        totalCount++;
+
+        // A. Chart Grouping (Per Minggu)
+        final date = (data['violationDate'] as Timestamp).toDate().toLocal();
+        int dayOfMonth = date.day;
+        
+        // Rumus: (Tanggal - 1) / 7
+        // Tgl 1-7 -> Index 0 (M1)
+        // Tgl 8-14 -> Index 1 (M2)
+        int weekIndex = ((dayOfMonth - 1) / 7).floor();
+        if (weekIndex > 4) weekIndex = 4; // Penjagaan (maksimal M5)
+
+        weeklyChart[weekIndex] = (weeklyChart[weekIndex] ?? 0) + 1;
+        if (weeklyChart[weekIndex]! > maxY) maxY = weeklyChart[weekIndex]!;
+
+        // B. Top List (Akumulasi Bulan Ini)
+        final studentName = data['studentName'] as String? ?? 'Siswa';
+        final points = (data['violationPoints'] as num?)?.toInt() ?? 0;
+        studentPoints[studentName] = (studentPoints[studentName] ?? 0) + points;
+
+        final className = data['className'] as String? ?? 'Lainnya';
+        classCounts[className] = (classCounts[className] ?? 0) + 1;
+
+        final desc = data['violationDescription'] as String?;
+        if (desc != null) {
+          violationCounts[desc] = (violationCounts[desc] ?? 0) + 1;
+        }
+      }
+
+      // --- FINALISASI DATA ---
+      
+      // 1. Chart Spots (M1 - M5)
+      List<FlSpot> spots = [];
+      List<String> titles = ['M1', 'M2', 'M3', 'M4', 'M5']; // Label Sumbu X
+      
+      for (int i = 0; i < 5; i++) {
+        spots.add(FlSpot(i.toDouble(), weeklyChart[i]!));
+      }
+
+      // 2. Sorting Top Lists
+      var sortedStudents = studentPoints.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      var sortedClasses = classCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      var sortedViolations = violationCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+
+      if (mounted) {
+        setState(() {
+          _violationsThisMonth = totalCount;
+          _chartSpots = spots;
+          _chartBottomTitles = titles;
+          _chartMaxY = (maxY == 0) ? 5 : maxY + 2;
+          
+          _topStudents = Map.fromEntries(sortedStudents.take(3));
+          _topClasses = Map.fromEntries(sortedClasses.take(3));
+          _topViolations = Map.fromEntries(sortedViolations.take(5));
+          
+          _isLoading = false;
+        });
+
+        _saveToCache();
+      }
+
+    } catch (e) {
+      print("Error Fetch Server: $e");
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -209,41 +223,47 @@ class _DashboardPageState extends State<DashboardPage> {
         actions: [
           IconButton(
               icon: const Icon(Icons.refresh),
-              onPressed: _loadDashboardData,
+              onPressed: _fetchMonthlyDataFromServer, 
               tooltip: 'Segarkan Data')
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
-              onRefresh: _loadDashboardData,
+              onRefresh: _fetchMonthlyDataFromServer,
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // --- CHART SECTION ---
                     Center(
                       child: Column(
-                        children: const [
-                          Text('Tren Pelanggaran',
+                        children: [
+                          const Text('Grafik Mingguan',
                               style: TextStyle(
                                   fontSize: 20,
                                   fontWeight: FontWeight.bold,
                                   color: Color(0xFF333333))),
-                          Text('(6 Bulan Terakhir)',
+                          Text('(${DateFormat('MMMM yyyy', 'id_ID').format(DateTime.now())})', // Bulan Ini
                               style:
-                                  TextStyle(fontSize: 14, color: Colors.black54)),
+                                  const TextStyle(fontSize: 14, color: Colors.black54)),
                         ],
                       ),
                     ),
                     const SizedBox(height: 16),
+                    
+                    // Chart akan menampilkan M1, M2, M3, M4, M5
                     ViolationChart(
                         spots: _chartSpots,
                         bottomTitles: _chartBottomTitles,
                         maxY: _chartMaxY),
+                    
                     const SizedBox(height: 24),
-                    _buildSectionTitle('Analisis Bulan Ini'),
+                    
+                    // --- INFO TOTAL ---
+                    _buildSectionTitle('Total Pelanggaran Bulan Ini'),
                     const SizedBox(height: 16),
                     Card(
                       child: Padding(
@@ -260,10 +280,12 @@ class _DashboardPageState extends State<DashboardPage> {
                       ),
                     ),
                     const SizedBox(height: 24),
-                    _buildSectionTitle('Siswa Poin Tertinggi (Top 3)'),
+
+                    // --- TOP SISWA ---
+                    _buildSectionTitle('Siswa Poin Tertinggi (Bulan Ini)'),
                     _topStudents.isEmpty
                         ? const Card(
-                            child: ListTile(title: Text("Tidak ada data.")))
+                            child: ListTile(title: Text("Belum ada data bulan ini.")))
                         : Column(
                             children: _topStudents.entries
                                 .map((e) => _buildAnalysisTile(
@@ -272,10 +294,12 @@ class _DashboardPageState extends State<DashboardPage> {
                                     value: '${e.value} Poin'))
                                 .toList()),
                     const SizedBox(height: 24),
-                    _buildSectionTitle('Kelas Rawan Pelanggaran (Top 3)'),
+
+                    // --- TOP KELAS ---
+                    _buildSectionTitle('Kelas Rawan Pelanggaran (Bulan Ini)'),
                     _topClasses.isEmpty
                         ? const Card(
-                            child: ListTile(title: Text("Tidak ada data.")))
+                            child: ListTile(title: Text("Belum ada data bulan ini.")))
                         : Column(
                             children: _topClasses.entries
                                 .map((e) => _buildAnalysisTile(
@@ -284,21 +308,20 @@ class _DashboardPageState extends State<DashboardPage> {
                                     value: '${e.value} Kasus'))
                                 .toList()),
                     
-                    // --- 4. BAGIAN UI BARU ---
                     const SizedBox(height: 24),
+
+                    // --- TOP VIOLATIONS ---
                     _buildSectionTitle('Pelanggaran Terbanyak (Top 5)'),
                     _topViolations.isEmpty
                         ? const Card(
-                            child: ListTile(title: Text("Tidak ada data.")))
+                            child: ListTile(title: Text("Belum ada data bulan ini.")))
                         : Column(
                             children: _topViolations.entries
                                 .map((e) => _buildAnalysisTile(
-                                    icon: Icons.gavel_rounded, // Ikon baru
+                                    icon: Icons.gavel_rounded, 
                                     title: e.key,
                                     value: '${e.value} Kasus'))
                                 .toList()),
-                    // --- AKHIR BAGIAN UI BARU ---
-
                   ],
                 ),
               ),

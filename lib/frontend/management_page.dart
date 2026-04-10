@@ -33,7 +33,7 @@ class ManagementPage extends StatelessWidget {
             icon: Icons.gavel_rounded,
             title: 'Manajemen Data Pelanggaran',
             subtitle: 'Tambah, lihat, ubah, atau hapus data pelanggaran.',
-            page: const ViolationManagementPage(),
+            page: const ManajemenPelanggaranPage(),
           ),
           _buildManagementTile(
             context: context,

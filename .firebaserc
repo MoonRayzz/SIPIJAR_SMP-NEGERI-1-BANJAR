@@ -1,5 +1,17 @@
 {
   "projects": {
     "default": "sipijar-94453"
+  },
+  "targets": {
+    "sipijar-94453": {
+      "hosting": {
+        "admin": [
+          "admin-sipijar"
+        ],
+        "publik": [
+          "publik-sipijar"
+        ]
+      }
+    }
   }
 }

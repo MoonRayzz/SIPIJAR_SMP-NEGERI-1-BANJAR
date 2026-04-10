@@ -1,11 +1,8 @@
 // File: lib/frontend/home_page.dart
-// VERSI 3.6 (PERBAIKAN BUG & LINT)
-// 1. (V3.5) Implementasi reset PIN dengan Kode Otorisasi Admin.
-// 2. (V3.6) Memperbaiki typo `dialogSContext` menjadi `dialogContext`
-//    di dalam `_showPinDialog` saat PIN salah.
-// 3. (V3.6) Mematuhi aturan lint 'curly_braces_in_flow_control_structures'
-//    dengan menambahkan kurung kurawal `{ ... }` ke SEMUA pernyataan if/else
-//    satu baris di seluruh file.
+// VERSI 4.5 (FINAL + UPDATE NOTIFICATION)
+// Penambahan: Integrasi UpdateHelper untuk menampilkan dialog "What's New".
+
+// ignore_for_file: avoid_print, deprecated_member_use
 
 import 'dart:async';
 import 'dart:convert';
@@ -14,6 +11,7 @@ import 'package:pinput/pinput.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:circle_nav_bar/circle_nav_bar.dart';
+import 'package:sipijar/frontend/untils/update_helper.dart';
 import 'app_colors.dart'; // Pastikan path benar
 import 'form_pelanggaran.dart';
 import 'dashboard_page.dart';
@@ -52,6 +50,12 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _pageController =
         PageController(initialPage: _tabIndex.clamp(0, _pages.length - 1));
+
+    // --- 2. TAMBAHAN: CEK UPDATE DIALOG SETELAH LAYOUT SELESAI ---
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      UpdateHelper.checkAndShowDialog(context);
+    });
+    // -------------------------------------------------------------
   }
 
   @override
